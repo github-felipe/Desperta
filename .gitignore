@@ -1,0 +1,32 @@
+# Segredos e ambientes (nunca vão para o GitHub)
+.env
+.env.*
+!.env.example
+mobile/.env
+backend/.env
+
+# Testes manuais com credenciais reais
+curl/login.json
+curl/register.json
+curl/*.local.json
+
+# AWS SAM e artefatos de deploy pessoal (podem conter Account ID, bucket, ARN)
+backend/samconfig.toml
+backend/.aws-sam/
+backend/bootstrap
+backend/bin/
+backend/*.zip
+backend/data/
+
+# Node / Expo
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+*.tsbuildinfo
+
+# Chaves e sistema
+*.pem
+*.key
+.DS_Store
+Thumbs.db

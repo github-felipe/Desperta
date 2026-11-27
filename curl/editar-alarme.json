@@ -1,0 +1,21 @@
+{
+  "rotulo": "Aula Fatec (Editado)",
+  "horario": "06:45",
+  "dias_semana": ["seg", "qua", "sex"],
+  "ativo": true,
+  "soneca_minutos": 10,
+  "limite_sonecas": 1,
+  "audio": "system_default",
+  "audio_nome": "Padrão do sistema",
+  "desafios": [
+    {
+      "categoria": "matematica",
+      "tipo": "equacao_2_grau",
+      "quantidade": 1,
+      "dificuldade": "medio",
+      "opcoes": {
+        "objetivo": "maior_raiz"
+      }
+    }
+  ]
+}

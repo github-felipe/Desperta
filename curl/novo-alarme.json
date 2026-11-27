@@ -1,0 +1,30 @@
+{
+  "rotulo": "Aula Fatec",
+  "horario": "06:30",
+  "dias_semana": ["seg", "ter", "qua", "qui", "sex"],
+  "ativo": true,
+  "soneca_minutos": 5,
+  "limite_sonecas": 2,
+  "audio": "system_default",
+  "audio_nome": "Padrão do sistema",
+  "desafios": [
+    {
+      "categoria": "matematica",
+      "tipo": "aritmetica",
+      "quantidade": 2,
+      "dificuldade": "facil",
+      "opcoes": {
+        "incluir_subtracao": true
+      }
+    },
+    {
+      "categoria": "matematica",
+      "tipo": "equacao_1_grau",
+      "quantidade": 1,
+      "dificuldade": "medio",
+      "opcoes": {
+        "permitir_negativos": false
+      }
+    }
+  ]
+}

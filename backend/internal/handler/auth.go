@@ -1,0 +1,173 @@
+package handler
+
+import (
+	"errors"
+	"net/http"
+	"net/mail"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/seu-usuario/desperta/backend/internal/auth"
+	"github.com/seu-usuario/desperta/backend/internal/config"
+	"github.com/seu-usuario/desperta/backend/internal/middleware"
+	"github.com/seu-usuario/desperta/backend/internal/model"
+	"github.com/seu-usuario/desperta/backend/internal/repository"
+)
+
+// AuthHandler concentra cadastro, login e leitura do perfil autenticado.
+type AuthHandler struct {
+	store   repository.Store
+	cfg     config.Config
+	limiter *middleware.LoginRateLimiter
+}
+
+// NovoAuthHandler instancia o handler de autenticacao.
+func NovoAuthHandler(store repository.Store, cfg config.Config, limiter *middleware.LoginRateLimiter) *AuthHandler {
+	return &AuthHandler{store: store, cfg: cfg, limiter: limiter}
+}
+
+type registerRequest struct {
+	Nome  string `json:"nome"`
+	Email string `json:"email"`
+	Senha string `json:"senha"`
+}
+
+type loginRequest struct {
+	Email string `json:"email"`
+	Senha string `json:"senha"`
+}
+
+// Register cria uma nova conta e ja devolve o token JWT.
+func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
+	var req registerRequest
+	if err := decodificarJSON(r, &req); err != nil {
+		escreverErro(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	nome := strings.TrimSpace(req.Nome)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+
+	if utf8.RuneCountInString(nome) < 2 || utf8.RuneCountInString(nome) > 80 {
+		escreverErro(w, http.StatusBadRequest, "Nome deve ter entre 2 e 80 caracteres.")
+		return
+	}
+	if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, ".") {
+		escreverErro(w, http.StatusBadRequest, "E-mail invalido.")
+		return
+	}
+	if len(req.Senha) < 6 || len(req.Senha) > 72 {
+		escreverErro(w, http.StatusBadRequest, "A senha deve ter entre 6 e 72 caracteres.")
+		return
+	}
+
+	hash, err := auth.GerarHashSenha(req.Senha)
+	if err != nil {
+		escreverErro(w, http.StatusInternalServerError, "Erro ao processar senha.")
+		return
+	}
+
+	usuario := model.Usuario{
+		ID:        uuid.NewString(),
+		Nome:      nome,
+		Email:     email,
+		SenhaHash: hash,
+		CriadoEm:  time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if err := h.store.CriarUsuario(r.Context(), usuario); err != nil {
+		if errors.Is(err, repository.ErrConflito) {
+			escreverErro(w, http.StatusConflict, "Ja existe uma conta cadastrada com este e-mail.")
+			return
+		}
+		escreverErro(w, http.StatusInternalServerError, "Erro ao criar conta.")
+		return
+	}
+
+	token, err := auth.GerarToken(h.cfg.JWTSecret, usuario.ID, usuario.Nome, usuario.Email, h.cfg.JWTTTLHours)
+	if err != nil {
+		escreverErro(w, http.StatusInternalServerError, "Erro ao gerar token.")
+		return
+	}
+
+	escreverJSON(w, http.StatusCreated, map[string]any{
+		"token": token,
+		"usuario": map[string]string{
+			"id":    usuario.ID,
+			"nome":  usuario.Nome,
+			"email": usuario.Email,
+		},
+	})
+}
+
+// Login valida e-mail/senha, aplica rate limit e devolve JWT.
+func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	if err := decodificarJSON(r, &req); err != nil {
+		escreverErro(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || req.Senha == "" {
+		escreverErro(w, http.StatusBadRequest, "Informe e-mail e senha.")
+		return
+	}
+
+	chave := middleware.ChaveLogin(r, email)
+	if ok, espera := h.limiter.Permitido(chave); !ok {
+		middleware.ResponderRateLimit(w, espera)
+		return
+	}
+
+	usuario, err := h.store.BuscarUsuarioPorEmail(r.Context(), email)
+	if err != nil || !auth.VerificarSenha(usuario.SenhaHash, req.Senha) {
+		h.limiter.RegistrarFalha(chave)
+		escreverErro(w, http.StatusUnauthorized, "E-mail ou senha incorretos.")
+		return
+	}
+
+	h.limiter.Limpar(chave)
+
+	token, err := auth.GerarToken(h.cfg.JWTSecret, usuario.ID, usuario.Nome, usuario.Email, h.cfg.JWTTTLHours)
+	if err != nil {
+		escreverErro(w, http.StatusInternalServerError, "Erro ao gerar token.")
+		return
+	}
+
+	escreverJSON(w, http.StatusOK, map[string]any{
+		"token": token,
+		"usuario": map[string]string{
+			"id":    usuario.ID,
+			"nome":  usuario.Nome,
+			"email": usuario.Email,
+		},
+	})
+}
+
+// Me retorna os dados basicos do usuario autenticado (equivalente ao app-pessoa-me).
+func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.ClaimsDoContexto(r.Context())
+	if !ok {
+		escreverErro(w, http.StatusUnauthorized, "Sessao invalida.")
+		return
+	}
+
+	usuario, err := h.store.BuscarUsuarioPorID(r.Context(), claims.Subject)
+	if err != nil {
+		if errors.Is(err, repository.ErrNaoEncontrado) {
+			escreverErro(w, http.StatusUnauthorized, "Usuario nao encontrado.")
+			return
+		}
+		escreverErro(w, http.StatusInternalServerError, "Erro ao buscar perfil.")
+		return
+	}
+
+	escreverJSON(w, http.StatusOK, map[string]string{
+		"id":    usuario.ID,
+		"nome":  usuario.Nome,
+		"email": usuario.Email,
+	})
+}

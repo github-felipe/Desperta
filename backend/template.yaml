@@ -1,0 +1,86 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Desperta API - Golang + DynamoDB (100% AWS Always Free)
+
+Parameters:
+  JwtSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    Description: Chave secreta HMAC-SHA256 para assinar tokens JWT (minimo 32 caracteres)
+  CorsOrigin:
+    Type: String
+    Default: '*'
+    Description: Origem permitida no CORS
+
+Globals:
+  Function:
+    Timeout: 10
+    MemorySize: 128
+
+Resources:
+  DespertaTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-dados'
+      BillingMode: PROVISIONED
+      # Mantido fixo em 5/5 (dentro dos 25 RCU/WCU gratuitos do Always Free, sem auto-scaling)
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+
+  DespertaApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: go1.x
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-api'
+      CodeUri: .
+      Handler: bootstrap
+      Runtime: provided.al2023
+      Architectures:
+        - arm64
+      # Limite de concorrencia para proteger a conta contra picos ou abuso
+      ReservedConcurrentExecutions: 5
+      Environment:
+        Variables:
+          APP_ENV: prod
+          STORAGE_DRIVER: dynamodb
+          DYNAMODB_TABLE: !Ref DespertaTable
+          JWT_SECRET: !Ref JwtSecret
+          JWT_TTL_HOURS: '24'
+          CORS_ORIGIN: !Ref CorsOrigin
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DespertaTable
+      FunctionUrlConfig:
+        AuthType: NONE
+        Cors:
+          AllowOrigins:
+            - !Ref CorsOrigin
+          AllowMethods:
+            - GET
+            - POST
+            - PUT
+            - DELETE
+          AllowHeaders:
+            - Content-Type
+            - Authorization
+
+Outputs:
+  ApiUrl:
+    Description: URL HTTPS publica da Lambda Function URL (colar em mobile/.env -> EXPO_PUBLIC_API_URL)
+    Value: !GetAtt DespertaApiFunctionUrl.FunctionUrl
+  DynamoDBTableName:
+    Description: Nome da tabela DynamoDB criada
+    Value: !Ref DespertaTable
