@@ -75,21 +75,11 @@ func (h *AlarmeHandler) Criar(w http.ResponseWriter, r *http.Request) {
 
 	var in model.AlarmeInput
 	if err := decodificarJSON(r, &in); err != nil {
-		escreverErro(w, http.StatusBadRequest, err.Error())
+		escreverErroDecodificacao(w, err)
 		return
 	}
 	if err := in.NormalizarEValidar(); err != nil {
 		escreverErro(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	existentes, err := h.store.ListarAlarmes(r.Context(), claims.Subject)
-	if err != nil {
-		escreverErro(w, http.StatusInternalServerError, "Erro ao verificar limite de despertadores.")
-		return
-	}
-	if len(existentes) >= limiteAlarmesPorUsuario {
-		escreverErro(w, http.StatusBadRequest, "Limite maximo de 30 despertadores por conta atingido.")
 		return
 	}
 
@@ -116,7 +106,13 @@ func (h *AlarmeHandler) Criar(w http.ResponseWriter, r *http.Request) {
 		AtualizadoEm:  agora,
 	}
 
-	if err := h.store.CriarAlarme(r.Context(), alarme); err != nil {
+	// Limite verificado e gravado na mesma operacao atomica do store: o
+	// handler nao pode contar antes de criar (isso era o TOCTOU do bug 01).
+	if err := h.store.CriarAlarmeComLimite(r.Context(), alarme, limiteAlarmesPorUsuario); err != nil {
+		if errors.Is(err, repository.ErrLimiteAtingido) {
+			escreverErro(w, http.StatusBadRequest, "Limite maximo de 30 despertadores por conta atingido.")
+			return
+		}
 		escreverErro(w, http.StatusInternalServerError, "Erro ao criar despertador.")
 		return
 	}
@@ -148,7 +144,7 @@ func (h *AlarmeHandler) Editar(w http.ResponseWriter, r *http.Request) {
 
 	var in model.AlarmeInput
 	if err := decodificarJSON(r, &in); err != nil {
-		escreverErro(w, http.StatusBadRequest, err.Error())
+		escreverErroDecodificacao(w, err)
 		return
 	}
 	if err := in.NormalizarEValidar(); err != nil {
