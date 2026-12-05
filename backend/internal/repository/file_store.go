@@ -150,9 +150,22 @@ func (s *FileStore) BuscarAlarme(_ context.Context, usuarioID, alarmeID string) 
 	return clonarAlarme(a), nil
 }
 
-func (s *FileStore) CriarAlarme(_ context.Context, alarme model.Alarme) error {
+// CriarAlarmeComLimite conta os alarmes ativos e grava sob o MESMO lock, fechando
+// a janela TOCTOU que existia quando o handler listava antes de criar: duas
+// requisicoes concorrentes nao conseguem mais ambas passar do limite.
+func (s *FileStore) CriarAlarmeComLimite(_ context.Context, alarme model.Alarme, limite int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	ativos := 0
+	for _, a := range s.alarmes {
+		if a.UsuarioID == alarme.UsuarioID && !a.Excluido {
+			ativos++
+		}
+	}
+	if ativos >= limite {
+		return ErrLimiteAtingido
+	}
 
 	s.alarmes[alarme.ID] = clonarAlarme(alarme)
 	return s.salvarLocked()
