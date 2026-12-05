@@ -78,8 +78,9 @@ const exigidas = [
 //                               no iOS. A chave do Android é outra.
 //   SYSTEM_ALERT_WINDOW       — permissão OPCIONAL do template base do Expo
 //                               (@expo/config-plugins, getAndroidManifestTemplate),
-//                               gravada em android/app/src/Main/. Vai para o
-//                               release; não é só o overlay de debug do RN.
+//                               gravada em android/app/src/main/ (não em
+//                               src/debug/, que é só o overlay do RN). Vai para o
+//                               release.
 //   READ/WRITE_EXTERNAL_STORAGE — mesmo template base, com maxSdkVersion=32.
 //                               O DocumentPicker usa ACTION_OPEN_DOCUMENT +
 //                               copyToCacheDirectory, que não precisam disso.
