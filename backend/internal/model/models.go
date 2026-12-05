@@ -12,6 +12,14 @@ import (
 var (
 	regexHorario = regexp.MustCompile(`^([01]\d|2[0-3]):([0-5]\d)$`)
 
+	// regexEmailASCII exige e-mail sem caracteres nao-ASCII. mail.ParseAddress
+	// aceita unicode (ex.: "josé@exemplo.com"), mas contas sao indexadas pelo
+	// e-mail normalizado e outros sistemas (reset de senha, integracoes)
+	// divergem em IDN — normalizar/rejeitar aqui evita cadastro que funciona em
+	// um fluxo e falha em outro. Acentos so em local-part (dominio IDN e
+	// punycode, que e ASCII).
+	regexEmailASCII = regexp.MustCompile(`^[\x00-\x7F]+$`)
+
 	diasValidos = map[string]bool{
 		"dom": true, "seg": true, "ter": true, "qua": true,
 		"qui": true, "sex": true, "sab": true,
@@ -37,7 +45,7 @@ var (
 
 	// objetivosValidos sao os valores aceitos em opcoes.objetivo (equacao_2_grau).
 	objetivosValidos = map[string]bool{
-		"maior_raiz": true,
+		"maior_raiz":  true,
 		"soma_raizes": true,
 	}
 )
@@ -60,6 +68,9 @@ func validarOpcoes(tipo string, opcoes map[string]any) error {
 		return nil
 	}
 	permitidas := opcoesPorTipo[tipo]
+	if permitidas == nil {
+		return fmt.Errorf("desafio %s nao aceita opcoes", tipo)
+	}
 	for chave, valor := range opcoes {
 		esperado, ok := permitidas[chave]
 		if !ok {
@@ -67,6 +78,8 @@ func validarOpcoes(tipo string, opcoes map[string]any) error {
 		}
 		switch esperado {
 		case "bool":
+			// Vindo de JSON o decoder da bool; vindo do DynamoDB (attributevalue)
+			// pode chegar como tipos.Bool. Aceita os dois, rejeita string/numero.
 			if _, ok := valor.(bool); !ok {
 				return fmt.Errorf("opcao %s do desafio %s deve ser booleana", chave, tipo)
 			}
@@ -76,6 +89,15 @@ func validarOpcoes(tipo string, opcoes map[string]any) error {
 				return fmt.Errorf("opcao objetivo do desafio %s deve ser maior_raiz ou soma_raizes", tipo)
 			}
 		}
+	}
+	return nil
+}
+
+// ValidarEmailAceito rejeita e-mail fora da politica (deve ser chamado depois
+// do TrimSpace/ToLower do handler, sobre o endereco ja normalizado).
+func ValidarEmailAceito(email string) error {
+	if !regexEmailASCII.MatchString(email) {
+		return fmt.Errorf("e-mail deve conter apenas caracteres ASCII (sem acentos)")
 	}
 	return nil
 }
