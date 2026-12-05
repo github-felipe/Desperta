@@ -87,10 +87,17 @@ export function SeletorAudioModal({
     >
       <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
-          <Pressable onPress={aoFechar} hitSlop={8}>
+          <Pressable
+            onPress={aoFechar}
+            accessibilityRole="button"
+            accessibilityLabel="Fechar seletor de som"
+            style={styles.acaoBarraAlvo}
+          >
             <Text style={[styles.acaoBarra, { color: tema.textoSecundario }]}>Fechar</Text>
           </Pressable>
-          <Text style={[styles.tituloBarra, { color: tema.texto }]}>Som do despertador</Text>
+          <Text accessibilityRole="header" style={[styles.tituloBarra, { color: tema.texto }]}>
+            Som do despertador
+          </Text>
           <View style={styles.espacoBarra} />
         </View>
 
@@ -128,7 +135,7 @@ export function SeletorAudioModal({
                     <Ionicons
                       name={ativo ? 'checkmark-circle' : 'ellipse-outline'}
                       size={20}
-                      color={ativo ? tema.acento : tema.textoSuave}
+                      color={ativo ? tema.acento : tema.iconeDiscreto}
                     />
                     <View style={styles.textos}>
                       <Text style={[styles.nomeSom, { color: tema.texto }]}>{som.nome}</Text>
@@ -140,7 +147,8 @@ export function SeletorAudioModal({
 
                   <Pressable
                     onPress={() => alternarPrevia(som.id)}
-                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${tocando ? 'Parar' : 'Ouvir'} o toque ${som.nome}`}
                     style={[
                       styles.botaoPrevia,
                       { backgroundColor: tema.superficieSecundaria },
@@ -182,7 +190,10 @@ export function SeletorAudioModal({
                 </View>
                 <Pressable
                   onPress={() => alternarPrevia(audioAtual)}
-                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${
+                    tocandoId === audioAtual ? 'Parar' : 'Ouvir'
+                  } o áudio selecionado`}
                   style={[
                     styles.botaoPrevia,
                     { backgroundColor: tema.superficieSecundaria },
@@ -198,14 +209,22 @@ export function SeletorAudioModal({
             ) : null}
 
             <Pressable onPress={escolherDoAparelho} style={styles.linhaArquivo}>
-              <Ionicons name="folder-open-outline" size={18} color={tema.acento} />
-              <Text style={[styles.textoArquivo, { color: tema.acento }]}>
+              <Ionicons name="folder-open-outline" size={18} color={tema.acentoTextoPlano} />
+              <Text style={[styles.textoArquivo, { color: tema.acentoTextoPlano }]}>
                 Escolher áudio do aparelho...
               </Text>
             </Pressable>
           </View>
 
-          {erro ? <Text style={[styles.erro, { color: tema.perigo }]}>{erro}</Text> : null}
+          {erro ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              accessibilityRole="alert"
+              style={[styles.erro, { color: tema.perigoTexto }]}
+            >
+              {erro}
+            </Text>
+          ) : null}
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -223,6 +242,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   acaoBarra: { fontSize: 15 },
+  acaoBarraAlvo: {
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: 'center',
+  },
   tituloBarra: { fontSize: 16, fontWeight: '600' },
   espacoBarra: { width: 48 },
   conteudo: { padding: 16, gap: 10 },
@@ -256,9 +280,10 @@ const styles = StyleSheet.create({
   nomeSom: { fontSize: 15, fontWeight: '500' },
   descSom: { fontSize: 12, marginTop: 2 },
   botaoPrevia: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    // Alvo 48 com a pílula visual de 32 centrada dentro.
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -102,7 +102,15 @@ export function TelaLogin({ aoEntrar }: TelaLoginProps) {
           placeholder="Mínimo 6 caracteres"
         />
 
-        {erro ? <Text style={[styles.erro, { color: tema.perigo }]}>{erro}</Text> : null}
+        {erro ? (
+          <Text
+            accessibilityLiveRegion="polite"
+            accessibilityRole="alert"
+            style={[styles.erro, { color: tema.perigoTexto }]}
+          >
+            {erro}
+          </Text>
+        ) : null}
 
         <View style={styles.espacoBotao}>
           <Botao

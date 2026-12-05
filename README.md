@@ -1,17 +1,33 @@
 # Desperta
 
-Aplicativo open-source de despertador com desafios modulares para acordar, construído com **React Native (Expo + TypeScript)** no front-end e **Golang** no back-end preparado para rodar localmente ou na **AWS (100% Always Free: Lambda + Function URL + DynamoDB)**.
+Aplicativo open-source de despertador com desafios modulares para acordar, construído com **React Native (Expo + TypeScript)** no front-end e **Golang** no back-end, preparado para rodar localmente ou na **AWS (100% Always Free: Lambda + Function URL + DynamoDB)**.
 
-## Arquitetura do Monorepo
+## Sumário
 
-```text
-├── mobile/      # App React Native (Expo SDK 58 + TypeScript)
-├── backend/     # API HTTP em Go (servidor local ou AWS Lambda ARM64)
-├── curl/        # Payloads JSON e comandos curl para testar o CRUD pelo terminal
-└── .gitignore   # Protege .env, tokens, samconfig.toml e dados locais
-```
+- [Stack e versões](#stack-e-versões)
+- [Arquitetura do monorepo](#arquitetura-do-monorepo)
+- [Pré-requisitos](#pré-requisitos)
+- [Como rodar localmente](#como-rodar-localmente)
+- [Checks antes de abrir um PR](#checks-antes-de-abrir-um-pr)
+- [Deploy na AWS (100% Always Free)](#deploy-na-aws-100-always-free)
+- [Segurança para repositório open-source](#segurança-para-repositório-open-source)
+- [Limitações conhecidas](#limitações-conhecidas)
+- [Contribuindo](#contribuindo)
+- [Licença](#licença)
+
+## Stack e versões
+
+| Camada | Tecnologia | Versão de referência |
+| :--- | :--- | :--- |
+| App mobile | React Native + Expo (TypeScript) | Expo SDK 58 (`expo ~58.1.0`), React Native 0.88, React 19 |
+| API | Go (`net/http`, `ServeMux` com rotas por método) | Go 1.26 (`go.mod`) |
+| Persistência local | Arquivo JSON (`STORAGE_DRIVER=file`) | padrão em desenvolvimento |
+| Persistência AWS | DynamoDB (single-table, sem GSI) | `PROVISIONED` 5 RCU / 5 WCU |
+| Infra AWS | AWS SAM (`backend/template.yaml`) | Lambda `provided.al2023` / `arm64` |
+| Deploy | AWS SAM CLI | necessário apenas para `sam build` / `sam deploy` |
 
 ### Desafios disponíveis (extensível por categoria)
+
 - **Matemática**
   - **Aritmética:** multiplicação, adição e subtração sem incógnitas (opção de incluir/excluir subtração).
   - **Equação de 1º grau:** isolamento de `x` (opção de permitir resultados negativos).
@@ -21,35 +37,204 @@ Cada desafio adicionado ao despertador possui suas próprias configurações (qu
 
 ---
 
+## Arquitetura do monorepo
+
+```text
+├── mobile/            # App React Native (Expo SDK 58 + TypeScript)
+│   ├── App.tsx        # Raiz do app: sessão, tema e navegação entre telas
+│   ├── src/           # api/, componentes/, desafios/, servicos/, telas/, utils/, tema.ts, tipos.ts
+│   ├── README.md      # Guia do app: rodar, estrutura, EXPO_PUBLIC_API_URL, verificação
+│   ├── AGENTS.md      # Convenções para agentes de IA que trabalharem neste app
+│   ├── .env.example   # Variáveis públicas do Expo (copiar para .env)
+│   └── LICENSE-expo-template.md  # Licença do template do Expo (não se aplica ao projeto)
+├── backend/           # API HTTP em Go (servidor local ou AWS Lambda ARM64)
+│   ├── cmd/api/       # entrypoint único (localhost e Lambda)
+│   ├── internal/      # config, auth, handler, middleware, model, repository, server
+│   ├── template.yaml  # AWS SAM (DynamoDB + Lambda + Function URL)
+│   ├── Makefile       # run / test / build-lambda / clean
+│   └── .env.example   # Variáveis do servidor (copiar para .env)
+├── curl/              # Payloads JSON e roteiro de testes manuais da API
+├── README.md          # Este arquivo
+├── CONTRIBUTING.md    # Fluxo de contribuição e checks obrigatórios
+├── LICENSE            # MIT — licença do projeto
+└── .gitignore         # Protege .env, tokens, samconfig.toml e dados locais
+```
+
+Não existe `src/app/`: o app **não usa Expo Router**. A navegação é feita em
+`App.tsx` por estado (`TelaLogin` → `TelaAlarmes` → `TelaDesafioAlarme`).
+
+### Dentro de `mobile/src/`
+
+```text
+mobile/
+├── App.tsx              # Sessão, tema e navegação manual entre telas
+├── src/
+│   ├── telas/           # TelaLogin, TelaAlarmes, TelaDesafioAlarme
+│   ├── componentes/     # Botao, Campo, CabecalhoApp, FormularioAlarme e os modais
+│   ├── servicos/
+│   │   ├── http.ts          # cliente da API Go + sinal de sessão expirada
+│   │   ├── agendaLocal.ts   # agendamento nativo dos alarmes e sonecas
+│   │   ├── armazenamento.ts # sessão (SecureStore), cache e contador de sonecas
+│   │   ├── jwt.ts           # leitura de claims e expiração do token
+│   │   └── sons.ts          # catálogo de toques e resolução do áudio escolhido
+│   ├── desafios/
+│   │   ├── catalogo.ts  # metadados e configurações padrão de cada desafio
+│   │   └── gerador.ts   # geração das questões de matemática
+│   ├── api/             # chamadas tipadas por recurso (auth, alarmes)
+│   ├── utils/           # formatação de dias, horário e próximo alarme
+│   ├── config.ts        # API_URL e ROTAS (lê EXPO_PUBLIC_API_URL)
+│   ├── tipos.ts         # contratos compartilhados com a API
+│   └── tema.ts          # tokens de cor dos dois temas (claro e escuro)
+├── scripts/             # verificação sem device (ver "Checks antes de abrir um PR")
+└── app.json             # configuração Expo (plugins, permissões Android)
+```
+
+---
+
+## Pré-requisitos
+
+| Ferramenta | Versão | Necessário para |
+| :--- | :--- | :--- |
+| **Node.js** | `^22.13.0`, `^24.3.0`, `^26.0.0` ou `>=27` (exigência do Expo SDK 58) | app mobile |
+| **npm** | 10+ (vem com o Node) | dependências do app |
+| **Go** | 1.26+ | API local |
+| **AWS SAM CLI** | versão com suporte a `provided.al2023` | **somente** deploy na AWS |
+| **Expo Go** ou um *development build* | SDK 58 | rodar o app no aparelho |
+
+Confira o que já está instalado:
+
+```bash
+node -v
+go version
+sam --version   # opcional, apenas para deploy
+```
+
+---
+
 ## Como rodar localmente
 
 ### 1. Subir o Backend Go
+
 ```bash
 cd backend
 cp .env.example .env
-# Edite backend/.env se quiser alterar a porta ou a JWT_SECRET local
-go run ./cmd/api
+# Edite backend/.env se quiser alterar a porta, o JWT_SECRET local ou o arquivo de dados
+go run ./cmd/api        # equivalente a: make run
 ```
-A API sobe em `http://localhost:8080` gravando os dados localmente em `backend/data/desperta.json` (ignorado pelo Git).
+
+A API sobe em `http://localhost:8080` e grava os dados localmente em
+`backend/data/desperta.json` (ignorado pelo Git). O arquivo é criado no
+primeiro registro — até lá o diretório `data/` pode não existir.
+
+> `JWT_SECRET` é obrigatório: o servidor não sobe sem ele. Localmente qualquer
+> valor não vazio serve; **na Lambda o mínimo é 32 caracteres** (o pacote
+> `internal/config` valida e aborta o boot). Gere um valor forte com
+> `openssl rand -hex 32`.
+
+Verifique que subiu:
+
+```bash
+curl -s http://localhost:8080/health
+# {"status":"ok","service":"desperta-api"}
+```
 
 ### 2. Testar as rotas com `curl` (opcional)
-Consulte [curl/README.md](curl/README.md) para testar `register`, `login`, `/v1/me` e todo o CRUD `/v1/alarmes` direto do terminal.
+
+Consulte [curl/README.md](curl/README.md) para testar `register`, `login`,
+`/v1/me` e todo o CRUD `/v1/alarmes` direto do terminal, em Bash e em
+PowerShell.
 
 ### 3. Rodar o App Mobile no Expo Go
+
 ```bash
 cd mobile
 cp .env.example .env
-```
-> **Importante:** no celular físico com Expo Go, `localhost` aponta para o próprio celular. Troque `EXPO_PUBLIC_API_URL` em `mobile/.env` pelo IP local da sua máquina na mesma rede Wi-Fi (ex.: `http://192.168.0.15:8080`).
->
-> **Como descobrir o IP local da sua máquina:**
-> - **Linux:** `hostname -I | awk '{print $1}'` *(ou `ip -4 addr show` e procure `inet 192.168.x.x` / `10.x.x.x` na interface Wi-Fi)*
-> - **Windows (PowerShell / CMD):** `ipconfig` *(procure **Endereço IPv4** dentro do adaptador Wi-Fi)*
-> - **macOS:** `ipconfig getifaddr en0` *(ou `en1` se o Wi-Fi estiver nessa interface)*
-
-```bash
+npm ci              # instala exatamente o que está em package-lock.json
 npx expo start -c
 ```
+
+> **Importante:** em celular físico com Expo Go, `localhost` aponta para o
+> próprio celular. Troque `EXPO_PUBLIC_API_URL` em `mobile/.env` pelo IP local
+> da sua máquina na mesma rede Wi-Fi (ex.: `http://192.168.0.15:8080`).
+> Em emulador Android, use `http://10.0.2.2:8080` (o emulador mapeia esse
+> endereço para o `localhost` do host). No simulador iOS, `localhost` funciona.
+
+**Como descobrir o IP local da sua máquina:**
+
+- **Linux:** `hostname -I | awk '{print $1}'` *(ou `ip -4 addr show` e procure `inet 192.168.x.x` / `10.x.x.x` na interface Wi-Fi)*
+- **Windows (PowerShell / CMD):** `ipconfig` *(procure **Endereço IPv4** dentro do adaptador Wi-Fi)*
+- **macOS:** `ipconfig getifaddr en0` *(ou `en1` se o Wi-Fi estiver nessa interface)*
+
+O app remove barras finais de `EXPO_PUBLIC_API_URL` automaticamente, então
+tanto `http://host:8080` quanto `http://host:8080/` funcionam.
+
+> **Expo Go × development build:** notificações **locais** (o que o despertador
+> usa) funcionam no Expo Go. O que depende de configuração nativa — permissão de
+> alarme exato no Android 12+, `eas build`/`eas update` — exige um *development
+> build* (`npx expo run:android` / `npx expo run:ios`, ou
+> `eas build --profile development`).
+
+### 4. Abrir no navegador (opcional, experimental)
+
+O script `npm run web` existe, mas **`react-dom` e `react-native-web` não estão
+nas dependências**. Para usar a versão web:
+
+```bash
+cd mobile
+npx expo install react-dom react-native-web
+npm run web
+```
+
+Os trechos que tratam `Platform.OS === 'web'` existem apenas para facilitar
+depuração (ex.: `localStorage` no lugar do SecureStore). O alvo do produto é
+Android e iOS.
+
+---
+
+## Checks antes de abrir um PR
+
+```bash
+# Backend (roda no host, sem AWS, com store em memória)
+cd backend
+go vet ./...
+go test ./...     # equivalente a: make test
+
+# Mobile
+cd mobile
+npm run typecheck # = npx tsc --noEmit
+npm run verificar # contraste + gerador de desafios + agenda/soneca + permissões
+npx expo-doctor   # diagnostica dependências e configuração
+```
+
+`npm run verificar` é a suíte que substitui o teste em aparelho no que dá para
+testar sem device: compila o TypeScript e roda contra o código real
+
+- **Gerador de desafios:** 27 combinações × 60 mil questões, cada tipo
+  reavaliado por um parser independente. Pega identidade sem solução, resposta
+  que não satisfaz a equação impressa e questão impossível.
+- **Agenda local e sonecas:** `expo-notifications` e `AsyncStorage` simulados,
+  verificando que o limite de sonecas é respeitado, que a sincronização não
+  apaga sonecas pendentes, que o teto de notificações do sistema é respeitado e
+  que um alarme de ocorrência única é reagendado.
+- **Contraste do tema:** 36 pares nos dois temas contra WCAG 1.4.3 e 1.4.11.
+- **Permissões Android:** confere que `SCHEDULE_EXACT_ALARM` chega ao manifesto
+  gerado (o config plugin do `expo-notifications` não a adiciona sozinho).
+
+O app **não tem ESLint configurado** (não existe `eslint.config.js` nem script
+`lint`). Para adoção, o caminho oficial do Expo é `npx expo lint`, que cria o
+`eslint.config.js` estendendo `eslint-config-expo`.
+
+Estado atual do `npx expo-doctor` (2 de 20 checks falhando, conhecidos):
+
+| Check | Situação |
+| :--- | :--- |
+| Peer dependencies | faltam `expo-font` (requerido por `@expo/vector-icons`) e `expo-asset` (por `expo-audio`) |
+| Versões do SDK | `expo` 58.1.0 vs `~58.1.1` esperado; `expo-notifications` 58.1.10 vs `~58.1.11` |
+
+Para resolver: `npx expo install expo-font expo-asset` e
+`npx expo install --fix`. Peer nativo ausente é o tipo de problema que passa no
+`tsc` e quebra em *development build*, por isso vale fechar antes de publicar um
+build.
 
 ---
 
@@ -74,6 +259,10 @@ sam validate --lint     # confere o template antes de gastar tempo de build
 sam build
 sam deploy --guided
 ```
+
+Durante o `--guided`, informe o `JwtSecret` com **32 caracteres ou mais**
+(o parâmetro tem `NoEcho: true`, então ele não aparece em logs nem no
+repositório). O `samconfig.toml` gerado é ignorado pelo Git.
 
 O build é feito pelo `BuildMethod: makefile` do template, que chama o alvo `build-DespertaApiFunction` do [backend/Makefile](backend/Makefile) e compila `GOOS=linux GOARCH=arm64` para `bootstrap`.
 
@@ -126,3 +315,77 @@ Mais detalhes de configuração, contrato da API e deploy: [backend/README.md](b
 4. **Recomendado no painel da AWS e GitHub:**
    - Crie um alerta no **AWS Budgets** para **US$ 0,01**;
    - Ative **Secret Scanning / Push Protection** nas configurações de segurança do repositório no GitHub.
+
+---
+
+## Limitações conhecidas
+
+Registradas para não prometer o que esta versão ainda não entrega. O
+`npm run typecheck` passa em `strict`; tudo aqui foi verificado por execução
+(`npm run verificar`), não por leitura de código.
+
+**O que continua em aberto:**
+
+- **Versão web não suportada:** ver [seção 4](#4-abrir-no-navegador-opcional-experimental).
+- **Alarme exato no Android depende do usuário:** o app declara
+  `SCHEDULE_EXACT_ALARM` em `mobile/app.json` (verificado: a permissão chega ao
+  manifesto gerado pelo `expo prebuild`). Ainda assim, no Android 14+ o usuário
+  pode revogá-la em Ajustes → Apps → Alarme e lembretes. Sem ela o sistema cai
+  para `bestEffort` e o toque atrasa sob Doze. `alarmeExatoPermitido()`, em
+  `servicos/agendaLocal.ts`, reporta o estado em tempo de execução.
+- **Teto de notificações do sistema:** o iOS mantém no máximo 64 notificações
+  locais pendentes e descarta o excedente em silêncio. O app se limita a 56
+  triggers (reservando espaço para sonecas) e **avisa no console** quando corta.
+  Com 30 alarmes de 7 dias ainda é preciso reduzir dias por alarme — o teto é do
+  sistema operacional, não do app.
+- **Sem teste em aparelho:** o áudio em modo silencioso/segundo plano, a
+  notificação com o app morto, o Doze real e o `alarmClock` de ponta a ponta só
+  se confirmam em device. A lógica de agendamento, o gerador de desafios e o
+  estado das telas são cobertos por `npm run verificar`.
+
+**Corrigido nesta versão** (cada item tem verificação executável em
+`mobile/scripts/`, rodada por `npm run verificar`):
+
+- **Equação de 1º grau "difícil" sem solução** — o sorteio de `a` começava em 2,
+  e com `a = 2` o coeficiente da direita colapsava, gerando identidades como
+  `2x − 7 = 2x − 7` (12,46% dos casos, medido em 200.000 gerações). O alarme
+  ficava impossível de desligar. Agora `a >= 4` no nível difícil: 1,62 milhão de
+  questões verificadas por parser independente, 0 identidades, 0 respostas
+  inconsistentes.
+- **Limite de sonecas não era aplicado** — o contador vivia só em `useState` e
+  renascia cheio a cada remontagem da tela (sonecas infinitas). Agora é
+  persistido por alarme e por ciclo em `AsyncStorage`, e zerado no disparo real.
+- **Sincronização apagava sonecas pendentes** — `cancelAllScheduledNotificationsAsync()`
+  foi substituído por cancelamento por id, com os ids de cada alarme guardados
+  localmente.
+- **Alarme de ocorrência única morria após tocar** — agora é reagendado por
+  `reagendarAlarmeUnico()`, acionado pelo listener de notificação recebida.
+- **Resposta negativa indigitável no Android** — `keyboardType="numeric"` não
+  expõe a tecla de menos; o campo passou a usar o teclado `default` com filtro
+  numérico na entrada.
+- **Resposta antiga sobrescrevia a lista de alarmes** — `carregar()` agora tem
+  guarda de sequência e `AbortController`.
+- **Sessão expirada não deslogava** — um 401 em qualquer chamada autenticada
+  agora derruba a sessão (`aoExpirarSessao` em `servicos/http.ts`).
+- **"Próximo:" ignorava dias da semana** — o cabeçalho calcula o próximo
+  instante real de disparo, não o menor HH:MM.
+- **Contraste e alvos de toque** — tema com 36 pares verificados (WCAG 1.4.3 e
+  1.4.11), alvos de 48×48, texto sobre o laranja em quase-preto, e nenhum
+  `opacity` usado para indicar estado desabilitado. Ver `mobile/scripts/verifica-contraste.mjs`.
+
+---
+
+## Contribuindo
+
+Leia [CONTRIBUTING.md](CONTRIBUTING.md) para o fluxo de branches, padrão de
+commits, checks obrigatórios e como propor mudanças no contrato da API.
+
+---
+
+## Licença
+
+Este projeto é distribuído sob a **licença MIT** — veja [LICENSE](LICENSE).
+
+O arquivo `mobile/LICENSE-expo-template.md` é a licença do template do Expo
+(© 650 Industries, Inc.) herdada na criação do app. Ele **não** se aplica ao
+Desperta; foi mantido apenas para preservar o aviso de terceiros.

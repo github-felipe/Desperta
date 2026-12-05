@@ -39,10 +39,17 @@ export function AdicionarDesafioModal({
     >
       <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
-          <Pressable onPress={aoFechar} hitSlop={8}>
+          <Pressable
+            onPress={aoFechar}
+            accessibilityRole="button"
+            accessibilityLabel="Fechar catálogo de desafios"
+            style={styles.acaoBarraAlvo}
+          >
             <Text style={[styles.acaoBarra, { color: tema.textoSecundario }]}>Fechar</Text>
           </Pressable>
-          <Text style={[styles.tituloBarra, { color: tema.texto }]}>Adicionar desafio</Text>
+          <Text accessibilityRole="header" style={[styles.tituloBarra, { color: tema.texto }]}>
+            Adicionar desafio
+          </Text>
           <View style={styles.espacoBarra} />
         </View>
 
@@ -113,6 +120,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   acaoBarra: { fontSize: 15 },
+  acaoBarraAlvo: {
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: 'center',
+  },
   tituloBarra: { fontSize: 16, fontWeight: '600' },
   espacoBarra: { width: 48 },
   conteudo: { padding: 16, gap: 18 },
