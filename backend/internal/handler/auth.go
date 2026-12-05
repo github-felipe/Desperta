@@ -43,7 +43,7 @@ type loginRequest struct {
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	var req registerRequest
 	if err := decodificarJSON(r, &req); err != nil {
-		escreverErro(w, http.StatusBadRequest, err.Error())
+		escreverErroDecodificacao(w, err)
 		return
 	}
 
@@ -55,6 +55,12 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, ".") {
+		escreverErro(w, http.StatusBadRequest, "E-mail invalido.")
+		return
+	}
+	// Politica adicional ao ParseAddress: so ASCII. "josé@exemplo.com" passaria
+	// no parser e seria gravado, mas diverge de fluxos que normalizam IDN.
+	if err := model.ValidarEmailAceito(email); err != nil {
 		escreverErro(w, http.StatusBadRequest, "E-mail invalido.")
 		return
 	}
@@ -106,7 +112,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
 	if err := decodificarJSON(r, &req); err != nil {
-		escreverErro(w, http.StatusBadRequest, err.Error())
+		escreverErroDecodificacao(w, err)
 		return
 	}
 
