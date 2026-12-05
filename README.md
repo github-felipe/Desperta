@@ -44,7 +44,7 @@ Cada desafio adicionado ao despertador possui suas próprias configurações (qu
 │   ├── App.tsx        # Raiz do app: sessão, tema e navegação entre telas
 │   ├── src/           # api/, componentes/, desafios/, servicos/, telas/, utils/, tema.ts, tipos.ts
 │   ├── README.md      # Guia do app: rodar, estrutura, EXPO_PUBLIC_API_URL, verificação
-│   ├── AGENTS.md      # Convenções para agentes de IA que trabalharem neste app
+│   ├── AGENTS.md      # Template genérico do Expo — NÃO descreve este app (ver nota)
 │   ├── .env.example   # Variáveis públicas do Expo (copiar para .env)
 │   └── LICENSE-expo-template.md  # Licença do template do Expo (não se aplica ao projeto)
 ├── backend/           # API HTTP em Go (servidor local ou AWS Lambda ARM64)
@@ -62,6 +62,12 @@ Cada desafio adicionado ao despertador possui suas próprias configurações (qu
 
 Não existe `src/app/`: o app **não usa Expo Router**. A navegação é feita em
 `App.tsx` por estado (`TelaLogin` → `TelaAlarmes` → `TelaDesafioAlarme`).
+
+> **`mobile/AGENTS.md` não descreve este projeto.** É o template genérico do
+> Expo e manda usar Expo Router com telas em `src/app/` e `npx expo lint` —
+> nenhum dos dois existe aqui. Segui-lo cria estrutura inexistente. Enquanto
+> não for substituído, **este README e [mobile/README.md](mobile/README.md) são
+> a fonte**.
 
 ### Dentro de `mobile/src/`
 
@@ -249,7 +255,7 @@ Instale e configure **antes** de rodar os comandos abaixo — sem isso o `sam bu
 1. **AWS CLI** autenticado: `aws --version`, e uma vez `aws configure` (Access Key, Secret, região `us-east-1`).
 2. **AWS SAM CLI**: `sam --version`. Linux/macOS: `brew install aws-sam-cli` ou o instalador oficial. Windows: `winget install Amazon.SAM-CLI`.
 3. **Docker** rodando (`docker info` responde sem erro) — o build do runtime `provided.al2023` acontece em container.
-4. **Go 1.23+** (`go version`), usado pelo alvo de build do `Makefile`.
+4. **Go 1.26.8+** (`go version`; é o mínimo declarado em `backend/go.mod`), usado pelo alvo de build do `Makefile`.
 
 ### Deploy
 
