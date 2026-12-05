@@ -31,6 +31,9 @@ export default function App() {
   const [verificando, setVerificando] = useState(true);
   const [alarmeTocando, setAlarmeTocando] = useState<AlarmeTocando | null>(null);
   const sessaoRef = useRef<Sessao | null>(null);
+  // Sinaliza que o 401 global já derrubou a sessão: o restore não pode
+  // ressuscitar a sessão antiga com o usuário do cache.
+  const sessaoInvalidada = useRef(false);
 
   useEffect(() => {
     sessaoRef.current = sessao;
@@ -43,7 +46,17 @@ export default function App() {
         try {
           const anterior = JSON.parse(salva) as Sessao;
           if (!tokenExpirado(anterior.token)) {
-            const usuarioAtual = await buscarPerfil(anterior).catch(() => anterior.usuario);
+            let usuarioAtual = anterior.usuario;
+            try {
+              usuarioAtual = await buscarPerfil(anterior);
+            } catch {
+              // 401 já limpou a sessão pelo callback global: não ressuscitar.
+              if (sessaoInvalidada.current) {
+                setVerificando(false);
+                return;
+              }
+              // Falha de rede: mantém o usuário do cache para abrir offline.
+            }
             setSessao({ token: anterior.token, usuario: usuarioAtual });
             setVerificando(false);
             return;
@@ -62,6 +75,7 @@ export default function App() {
   // 401 em qualquer requisição autenticada → limpa a sessão e volta ao login.
   useEffect(() => {
     registrarExpiraSessao(() => {
+      sessaoInvalidada.current = true;
       apagarSessao().catch(() => {});
       setAlarmeTocando(null);
       setSessao(null);

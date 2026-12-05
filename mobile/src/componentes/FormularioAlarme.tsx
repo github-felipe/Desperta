@@ -143,10 +143,12 @@ export function FormularioAlarme({
             accessibilityState={{ disabled: salvando, busy: salvando }}
             style={({ pressed }) => [styles.acaoAlvo, { opacity: pressed ? 0.6 : 1 }]}
           >
+            {/* Travado troca a cor, não a opacidade: laranja a 50% sobre o fundo
+                cai abaixo de 4,5:1. */}
             <Text
               style={[
                 styles.acaoSalvar,
-                { color: tema.acentoTextoPlano, opacity: salvando ? 0.5 : 1 },
+                { color: salvando ? tema.textoSecundario : tema.acentoTextoPlano },
               ]}
             >
               {salvando ? 'Salvando...' : 'Salvar'}
