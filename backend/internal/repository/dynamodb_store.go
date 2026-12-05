@@ -325,11 +325,16 @@ func (s *DynamoDBStore) InativarAlarme(ctx context.Context, usuarioID, alarmeID,
 			"SK": &types.AttributeValueMemberS{Value: "ALARM#" + alarmeID},
 		},
 		ConditionExpression: aws.String("attribute_exists(PK) AND excluido = :falso"),
-		UpdateExpression:    aws.String("SET excluido = :verdadeiro, ativo = :falso, atualizado_em = :agora"),
+		// O contador conta alarmes NAO excluidos (mesma semantica do FileStore):
+		// excluir libera vaga para criar outro. A condicao acima garante que o
+		// decremento acontece uma unica vez por alarme. if_not_exists evita
+		// gravar -1 em conta legada sem contador.
+		UpdateExpression: aws.String("SET excluido = :verdadeiro, ativo = :falso, atualizado_em = :agora, total_alarmes = if_not_exists(total_alarmes, :um) - :um"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":falso":      &types.AttributeValueMemberBOOL{Value: false},
 			":verdadeiro": &types.AttributeValueMemberBOOL{Value: true},
 			":agora":      &types.AttributeValueMemberS{Value: atualizadoEm},
+			":um":         &types.AttributeValueMemberN{Value: "1"},
 		},
 	})
 	if err != nil {
