@@ -104,7 +104,24 @@ Ao final, o SAM imprime `ApiUrl`; use em `mobile/.env` como `EXPO_PUBLIC_API_URL
 ## Limite de 30 alarmes no DynamoDB — backfill necessário
 
 O limite é garantido por um contador atômico no item `USER#<id>` / `META`
-(atributo `total_alarmes`), incrementado na mesma transação que grava o alarme.
+(atributo `total_alarmes`), incrementado na mesma transação que grava o alarme e
+**decrementado na mesma transação que exclui** — sempre em um `Update` próprio
+apontando para `SK=META`, nunca no item `ALARM#<id>`.
+
+> **Não anexe o decremento ao `Update` do alarme.** Um `SET total_alarmes = …`
+> com a chave `SK=ALARM#<id>` grava no item errado: o `META` fica preso em 30
+> para sempre (a conta para de criar) e cada alarme excluído ganha um
+> `total_alarmes` espúrio. O `FileStore` não reproduz o defeito porque conta
+> alarmes varrendo o mapa; só o driver `dynamodb` precisa deste teste —
+> `internal/repository/dynamodb_integration_test.go`, que sobe contra DynamoDB
+> Local via `DDB_ENDPOINT`.
+
+O decremento usa `SET total_alarmes = if_not_exists(total_alarmes, :um) - :um`,
+**sem** `ConditionExpression`. Em `TransactWriteItems` uma condição que falha
+cancela a transação inteira: com `attribute_exists(total_alarmes)` uma conta
+legada sem contador responderia `200` e o alarme **não** seria excluído. Com
+`if_not_exists` a conta sem contador vai para 0 (segue permissiva, como abaixo) e
+a exclusão sempre grava.
 
 Contas criadas **antes** desse contador existir não têm o atributo, e a condição
 `attribute_not_exists(total_alarmes) OR total_alarmes < :limite` as libera para
@@ -120,4 +137,23 @@ aws dynamodb update-item \
 ```
 
 Sem o backfill, essas contas continuam sujeitas ao overrun do limite — a
-correção vale integralmente apenas para contas novas.
+correção vale integralmente apenas para contas novas. O que **não** acontece mais
+sem backfill é perder exclusão: o `DELETE` grava `excluido=true` em qualquer conta.
+
+## `opcoes` de desafio — política para alarmes legados
+
+`opcoes` é um mapa fechado por tipo de desafio (`aritmetica` →
+`incluir_subtracao: bool`; `equacao_1_grau` → `permitir_negativos: bool`;
+`equacao_2_grau` → `objetivo: maior_raiz|soma_raizes`).
+
+- **`POST /v1/alarmes` é estrito.** Chave desconhecida ou valor do tipo errado →
+  `400`. Na criação o cliente está mandando um campo que o servidor não conhece;
+  aceitar em silêncio esconderia o erro de integração.
+- **`PUT /v1/alarmes/{id}` saneia chaves desconhecidas.** O app reenvia o alarme
+  inteiro que copiou do servidor. Alarmes gravados pelo backend antigo carregam
+  resíduo (`{"foo":123}`); recusar no `PUT` tornava a conta **somente-leitura**
+  (switch, horário, rótulo: tudo `400`, culpando uma opção que o usuário nunca
+  digitou). Na edição a chave desconhecida é **descartada**, a requisição
+  responde `200` e o registro saneado é regravado. Valor do tipo errado em chave
+  **conhecida** continua `400` nos dois verbos — isso é bug ativo do cliente, não
+  resíduo de contrato.

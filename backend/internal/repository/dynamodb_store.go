@@ -324,6 +324,19 @@ func (s *DynamoDBStore) AtualizarAlarme(ctx context.Context, alarme model.Alarme
 // vezes deixava a conta bloqueada para sempre, porque o contador so crescia e a
 // remocao nao devolvia a vaga. A condicao do alarme garante que so decrementa
 // uma vez mesmo com DELETEs concorrentes.
+//
+// Duas armadilhas que ja custaram uma regressao (QA R1):
+//   - o Update do contador TEM de apontar para PK=USER#<id> / SK=META. Quando
+//     ele foi anexado ao Update do proprio alarme (SK=ALARM#<id>), o SET caiu no
+//     item errado: o META ficava parado em 30 para sempre e cada alarme excluido
+//     ganhava um atributo total_alarmes espurio. O FileStore nao reproduz isso
+//     porque conta alarmes varrendo o mapa em vez de manter contador.
+//   - o Update do contador NAO pode ter ConditionExpression que possa falhar:
+//     no TransactWriteItems uma condicao que falha cancela a transacao INTEIRA,
+//     entao conta legada sem `total_alarmes` (sem backfill) respondia 200 sem
+//     gravar `excluido`. Por isso o decremento usa if_not_exists: conta sem
+//     contador vira 0 (segue permissiva, como o README ja documenta para o
+//     periodo sem backfill) em vez de abortar a exclusao.
 func (s *DynamoDBStore) InativarAlarme(ctx context.Context, usuarioID, alarmeID, atualizadoEm string) error {
 	_, err := s.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
@@ -344,19 +357,20 @@ func (s *DynamoDBStore) InativarAlarme(ctx context.Context, usuarioID, alarmeID,
 				},
 			},
 			{
-				// Decrementa so se o contador existir e estiver acima de zero:
-				// evita numero negativo em contas sem backfill.
+				// Sem ConditionExpression de proposito (ver comentario da funcao):
+				// uma condicao que falha aqui cancelaria a exclusao do alarme.
+				// if_not_exists(:um) - :um evita contador negativo em conta
+				// legada sem backfill: o valor cai para 0 e a conta continua
+				// sujeita ao overrun documentado, nunca a uma exclusao perdida.
 				Update: &types.Update{
 					TableName: aws.String(s.table),
 					Key: map[string]types.AttributeValue{
 						"PK": &types.AttributeValueMemberS{Value: "USER#" + usuarioID},
 						"SK": &types.AttributeValueMemberS{Value: "META"},
 					},
-					UpdateExpression:    aws.String("ADD total_alarmes :menos_um"),
-					ConditionExpression: aws.String("attribute_exists(total_alarmes) AND total_alarmes > :zero"),
+					UpdateExpression: aws.String("SET total_alarmes = if_not_exists(total_alarmes, :um) - :um"),
 					ExpressionAttributeValues: map[string]types.AttributeValue{
-						":menos_um": &types.AttributeValueMemberN{Value: "-1"},
-						":zero":     &types.AttributeValueMemberN{Value: "0"},
+						":um": &types.AttributeValueMemberN{Value: "1"},
 					},
 				},
 			},
@@ -365,15 +379,13 @@ func (s *DynamoDBStore) InativarAlarme(ctx context.Context, usuarioID, alarmeID,
 	if err != nil {
 		var canceled *types.TransactionCanceledException
 		if errors.As(err, &canceled) {
+			// TransactItems na ordem: [0]=Update do alarme, [1]=Update do META.
+			// O contador nao tem condicao, entao o unico cancelamento legitimo
+			// e o alarme inexistente/ja excluido ([0]) -> 404. Qualquer outro
+			// motivo e falha real e sobe, em vez de virar 200 mentiroso.
 			motivos := canceled.CancellationReasons
-			// [0] = alarme inexistente/ja excluido -> 404. Se so o contador
-			// recusou ([1]), o alarme mudou de estado mesmo assim: nao e erro
-			// do cliente, a exclusao continua valendo.
 			if len(motivos) > 0 && motivos[0].Code != nil && *motivos[0].Code == "ConditionalCheckFailed" {
 				return ErrNaoEncontrado
-			}
-			if len(motivos) > 1 && motivos[1].Code != nil && *motivos[1].Code == "ConditionalCheckFailed" {
-				return nil
 			}
 		}
 		return err

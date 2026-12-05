@@ -153,7 +153,13 @@ func (h *AlarmeHandler) Editar(w http.ResponseWriter, r *http.Request) {
 	// Merge sobre o registro atual: campo omitido preserva o valor gravado.
 	// Antes o handler reconstruia o alarme do zero e o PUT parcial apagava
 	// dias_semana, soneca_minutos, limite_sonecas, audio e desafios.
-	atualizado, err := in.AplicarEm(atual)
+	//
+	// A edicao usa AplicarEmEdicao (tolerante a `opcoes` legadas) de proposito:
+	// o app reenvia o alarme inteiro, entao um alarme gravado pelo backend
+	// antigo com {"foo":123} voltaria 400 em todo PUT — switch, horario, rotulo
+	// — e a conta ficaria somente-leitura. Chave desconhecida e descartada aqui
+	// (e o registro saneado e regravado); na criacao continua 400.
+	atualizado, err := in.AplicarEmEdicao(atual)
 	if err != nil {
 		escreverErro(w, http.StatusBadRequest, err.Error())
 		return

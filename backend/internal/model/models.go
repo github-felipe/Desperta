@@ -63,7 +63,16 @@ var opcoesPorTipo = map[string]map[string]string{
 
 // validarOpcoes valida o mapa de opcoes de um desafio contra o tipo declarado.
 // Opcoes nil/vazio e valido (o app aplica o default do catalogo).
-func validarOpcoes(tipo string, opcoes map[string]any) error {
+//
+// `sanear` existe para o PUT: alarmes gravados pelo backend antigo tem chaves
+// fora do contrato ({"foo":123}) e o cliente reenvia o alarme inteiro. Rejeitar
+// ali deixava a conta legada somente-leitura — ligar/desligar o switch ou mudar
+// o horario respondia 400 culpando uma opcao que o usuario nunca digitou (QA R7).
+// Na edicao a chave desconhecida e descartada; na criacao continua 400, porque
+// ai o cliente esta mandando um campo que o servidor nao conhece e o silencio
+// esconderia o erro de integracao. Valor de tipo errado em chave CONHECIDA
+// continua 400 nos dois caminhos: isso e bug ativo do cliente, nao residuo.
+func validarOpcoes(tipo string, opcoes map[string]any, sanear bool) error {
 	if len(opcoes) == 0 {
 		return nil
 	}
@@ -71,6 +80,10 @@ func validarOpcoes(tipo string, opcoes map[string]any) error {
 	for chave, valor := range opcoes {
 		esperado, ok := permitidas[chave]
 		if !ok {
+			if sanear {
+				delete(opcoes, chave)
+				continue
+			}
 			return fmt.Errorf("opcao desconhecida para o desafio %s: %s", tipo, chave)
 		}
 		switch esperado {
@@ -159,6 +172,18 @@ type AlarmeInput struct {
 // gravado em vez de virar zero. Os campos de identidade (ID, UsuarioID,
 // CriadoEm) nunca vem do cliente.
 func (in *AlarmeInput) AplicarEm(base Alarme) (Alarme, error) {
+	return in.aplicarEm(base, false)
+}
+
+// AplicarEmEdicao e o mesmo merge, mas tolerante ao legado nas `opcoes` do
+// desafio: chaves desconhecidas sao descartadas em vez de recusadas (ver
+// validarOpcoes). Usado pelo PUT, onde o corpo e o alarme inteiro que o app
+// copiou do servidor — inclusive residuo de contrato antigo.
+func (in *AlarmeInput) AplicarEmEdicao(base Alarme) (Alarme, error) {
+	return in.aplicarEm(base, true)
+}
+
+func (in *AlarmeInput) aplicarEm(base Alarme, sanearOpcoes bool) (Alarme, error) {
 	saida := base
 
 	if in.Rotulo != nil {
@@ -190,7 +215,7 @@ func (in *AlarmeInput) AplicarEm(base Alarme) (Alarme, error) {
 		saida.Desafios = *in.Desafios
 	}
 
-	if err := validarAlarme(&saida, desafiosFornecidos); err != nil {
+	if err := validarAlarme(&saida, desafiosFornecidos, sanearOpcoes); err != nil {
 		return Alarme{}, err
 	}
 	return saida, nil
@@ -200,7 +225,7 @@ func (in *AlarmeInput) AplicarEm(base Alarme) (Alarme, error) {
 // fica false quando o payload nao trouxe `desafios`: nesse caso os desafios vem
 // do registro gravado, ja validados na escrita original, e revalidar rejeitaria
 // dados antigos que o contrato tenha endurecido depois.
-func validarAlarme(in *Alarme, validarDesafios bool) error {
+func validarAlarme(in *Alarme, validarDesafios, sanearOpcoes bool) error {
 	in.Horario = strings.TrimSpace(in.Horario)
 	if !regexHorario.MatchString(in.Horario) {
 		return fmt.Errorf("horario deve estar no formato HH:MM (00:00 a 23:59)")
@@ -293,7 +318,7 @@ func validarAlarme(in *Alarme, validarDesafios bool) error {
 			return fmt.Errorf("dificuldade invalida: %s", ch.Dificuldade)
 		}
 
-		if err := validarOpcoes(ch.Tipo, ch.Opcoes); err != nil {
+		if err := validarOpcoes(ch.Tipo, ch.Opcoes, sanearOpcoes); err != nil {
 			return err
 		}
 	}
