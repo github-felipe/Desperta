@@ -1,30 +1,40 @@
 import { Ionicons } from '@expo/vector-icons';
 import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Botao } from '../componentes/Botao';
 import { gerarQuestao, Questao } from '../desafios/gerador';
-import { agendarSonecaLocal } from '../servicos/agendaLocal';
+import { agendarSonecaLocal, limparNotificacaoApresentada } from '../servicos/agendaLocal';
+import { lerSonecasUsadas, limparSonecas, registrarSonecaUsada } from '../servicos/armazenamento';
 import { resolverFonteAudio } from '../servicos/sons';
-import { useTema } from '../tema';
+import { ALVO, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
 import { Alarme, DesafioConfig } from '../tipos';
+import { inverterSinal, normalizarEntradaNumerica, paraNumero } from '../utils/numero';
 
 interface TelaDesafioAlarmeProps {
   alarme: Alarme;
+  /** true quando aberto pelo "Testar"; false quando é o despertador de verdade. */
+  modoTeste: boolean;
   aoConcluir: () => void;
 }
 
-export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps) {
+export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafioAlarmeProps) {
   const tema = useTema();
+  const { fontScale } = useWindowDimensions();
+  const compacto = fontScale > FATOR_REFLOW;
 
   const fila = useMemo(() => {
     const lista: DesafioConfig[] = [];
@@ -44,8 +54,22 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
   const [sonecasRestantes, setSonecasRestantes] = useState(alarme.limite_sonecas);
   const [mensagemErro, setMensagemErro] = useState('');
   const [concluido, setConcluido] = useState(false);
+  const [sonecasCarregadas, setSonecasCarregadas] = useState(false);
 
   const player = useAudioPlayer(resolverFonteAudio(alarme.audio));
+
+  // Sonecas já usadas hoje vêm do armazenamento local (ver armazenamento.ts).
+  useEffect(() => {
+    let ativo = true;
+    lerSonecasUsadas(alarme.id).then((usadas) => {
+      if (!ativo) return;
+      setSonecasRestantes(Math.max(0, alarme.limite_sonecas - usadas));
+      setSonecasCarregadas(true);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [alarme.id, alarme.limite_sonecas]);
 
   useEffect(() => {
     let montado = true;
@@ -60,7 +84,7 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
           shouldRouteThroughEarpiece: false,
         });
       } catch {
-        // Segue mesmo se a plataforma web nao suportar modo de audio nativo.
+        // Segue mesmo se a plataforma web não suportar modo de áudio nativo.
       }
       if (!montado) return;
       player.loop = true;
@@ -75,24 +99,66 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
     };
   }, [player]);
 
+  const encerrar = useCallback(() => {
+    player.pause();
+    if (Platform.OS !== 'web') {
+      // A notificação é sticky (autoDismiss:false): sem isso o alarme segue na
+      // central mesmo depois de resolvido.
+      limparNotificacaoApresentada(alarme.id);
+    }
+    aoConcluir();
+  }, [alarme.id, aoConcluir, player]);
+
   function pararSomEFinalizar() {
     player.pause();
+    limparSonecas(alarme.id).catch(() => {});
     setConcluido(true);
   }
 
+  const desistir = useCallback(() => {
+    if (modoTeste) {
+      encerrar();
+      return;
+    }
+    // No alarme real o escape existe, mas exige confirmação: não pode ser um
+    // toque acidental às 6h, e "Cancelar teste" não faz sentido aqui.
+    Alert.alert('Desistir do alarme?', 'O despertador será encerrado sem resolver os desafios.', [
+      { text: 'Continuar resolvendo', style: 'cancel' },
+      { text: 'Desistir', style: 'destructive', onPress: encerrar },
+    ]);
+  }, [encerrar, modoTeste]);
+
+  // Back do Android: nunca fecha o app no meio do desafio.
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    const inscricao = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (concluido) {
+        encerrar();
+      } else {
+        desistir();
+      }
+      return true;
+    });
+    return () => inscricao.remove();
+  }, [concluido, desistir, encerrar]);
+
   async function verificarResposta() {
     if (!questao) return;
-    const limpo = respostaTexto.trim().replace(',', '.');
-    if (limpo === '' || Number.isNaN(Number(limpo))) {
-      setMensagemErro('Digite um número válido.');
+    const valor = paraNumero(respostaTexto);
+    if (valor === null) {
+      setMensagemErro(
+        questao.aceitaNegativo
+          ? 'Digite o número (o botão ± troca o sinal).'
+          : 'Digite um número válido.',
+      );
       return;
     }
 
-    if (Number(limpo) === questao.resposta) {
+    if (valor === questao.resposta) {
       if (Platform.OS !== 'web') {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
-          () => {},
-        );
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
       setMensagemErro('');
       setRespostaTexto('');
@@ -109,9 +175,7 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
     }
 
     if (Platform.OS !== 'web') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(
-        () => {},
-      );
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     }
     setMensagemErro('Resposta incorreta. Tente novamente.');
   }
@@ -119,9 +183,14 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
   async function acionarSoneca() {
     if (sonecasRestantes <= 0) return;
     player.pause();
-    await agendarSonecaLocal(alarme, alarme.soneca_minutos);
-    setSonecasRestantes((prev) => prev - 1);
-    aoConcluir();
+    const agendada = await agendarSonecaLocal(alarme, alarme.soneca_minutos);
+    if (!agendada) {
+      setMensagemErro('Não foi possível agendar a soneca. Resolva os desafios para desligar.');
+      return;
+    }
+    await registrarSonecaUsada(alarme.id);
+    setSonecasRestantes((prev) => Math.max(0, prev - 1));
+    encerrar();
   }
 
   if (concluido) {
@@ -137,20 +206,47 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
             : 'Despertador encerrado.'}
         </Text>
         <View style={styles.botaoVoltar}>
-          <Botao rotulo="Voltar" variante="secundario" aoTocar={aoConcluir} />
+          <Botao rotulo="Voltar" variante="secundario" aoTocar={encerrar} />
         </View>
       </View>
     );
   }
 
+  const rodapeSoneca =
+    sonecasRestantes > 0 ? (
+      <Botao
+        rotulo={`Soneca · ${alarme.soneca_minutos} min · ${sonecasRestantes} restante${
+          sonecasRestantes === 1 ? '' : 's'
+        }`}
+        acessibilidadeRotulo={`Adiar por ${alarme.soneca_minutos} minutos. Restam ${sonecasRestantes} sonecas.`}
+        variante="secundario"
+        aoTocar={acionarSoneca}
+      />
+    ) : (
+      <Text style={[styles.sonecaEsgotada, { color: tema.textoSecundario }]}>
+        Limite de sonecas esgotado — resolva para desligar
+      </Text>
+    );
+
+  const escape = (
+    <Pressable
+      onPress={desistir}
+      accessibilityRole="button"
+      accessibilityLabel={modoTeste ? 'Encerrar teste' : 'Desistir do alarme'}
+      style={({ pressed }) => [styles.alvoTexto, { opacity: pressed ? 0.6 : 1 }]}
+    >
+      <Text style={[styles.textoDiscreto, { color: tema.textoSecundario }]}>
+        {modoTeste ? 'Encerrar teste' : 'Desistir'}
+      </Text>
+    </Pressable>
+  );
+
   if (!questao) {
     return (
       <View style={[styles.tela, { backgroundColor: tema.fundo }]}>
         <View style={styles.topoSemDesafio}>
-          <Text style={[styles.tagTocando, { color: tema.acento }]}>TOCANDO</Text>
-          <Text style={[styles.horarioGrande, { color: tema.texto }]}>
-            {alarme.horario}
-          </Text>
+          <Text style={[styles.tagTocando, { color: tema.acentoTextoPlano }]}>TOCANDO</Text>
+          <Text style={[styles.horarioGrande, { color: tema.texto }]}>{alarme.horario}</Text>
           <Text style={[styles.rotuloAlarme, { color: tema.textoSecundario }]}>
             {alarme.rotulo}
           </Text>
@@ -158,13 +254,8 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
 
         <View style={styles.rodape}>
           <Botao rotulo="Desligar" aoTocar={pararSomEFinalizar} />
-          {sonecasRestantes > 0 ? (
-            <Botao
-              rotulo={`Soneca (+${alarme.soneca_minutos} min · ${sonecasRestantes}x)`}
-              variante="secundario"
-              aoTocar={acionarSoneca}
-            />
-          ) : null}
+          {rodapeSoneca}
+          {escape}
         </View>
       </View>
     );
@@ -175,22 +266,28 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
       style={[styles.tela, { backgroundColor: tema.fundo }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/* Cabeçalho */}
       <View style={[styles.cabecalho, { borderBottomColor: tema.borda }]}>
         <View style={styles.topoInfo}>
           <Text style={[styles.horarioTopo, { color: tema.texto }]}>{alarme.horario}</Text>
-          <Text style={[styles.rotuloTopo, { color: tema.textoSecundario }]}>
+          <Text style={[styles.rotuloTopo, { color: tema.textoSecundario }]} numberOfLines={1}>
             {alarme.rotulo}
           </Text>
         </View>
-        <Text style={[styles.progresso, { color: tema.textoSecundario }]}>
+        <Text
+          accessibilityLabel={`Desafio ${indice + 1} de ${fila.length}`}
+          style={[styles.progresso, { color: tema.textoSecundario }]}
+        >
           {indice + 1} / {fila.length}
         </Text>
       </View>
 
-      {/* Questão */}
-      <View style={styles.miolo}>
-        <Text style={[styles.categoriaTag, { color: tema.acento }]}>{questao.titulo}</Text>
+      <ScrollView
+        contentContainerStyle={[styles.miolo, compacto && styles.mioloCompacto]}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={[styles.categoriaTag, { color: tema.acentoTextoPlano }]}>
+          {questao.titulo}
+        </Text>
         <Text style={[styles.subQuestao, { color: tema.textoSecundario }]}>
           {questao.subtitulo}
         </Text>
@@ -198,66 +295,72 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
         <View
           style={[
             styles.caixaEquacao,
-            { backgroundColor: tema.superficie, borderColor: tema.borda },
+            { backgroundColor: tema.superficie, borderColor: tema.bordaControle },
           ]}
         >
-          <Text style={[styles.equacao, { color: tema.texto }]}>
-            {questao.enunciado}
-          </Text>
+          <Text style={[styles.equacao, { color: tema.texto }]}>{questao.enunciado}</Text>
         </View>
 
-        <TextInput
-          value={respostaTexto}
-          onChangeText={setRespostaTexto}
-          placeholder="Resposta"
-          placeholderTextColor={tema.textoSuave}
-          keyboardType={
-            questao.aceitaNegativo
-              ? Platform.OS === 'ios'
-                ? 'numbers-and-punctuation'
-                : 'numeric'
-              : 'number-pad'
-          }
-          onSubmitEditing={verificarResposta}
-          autoFocus
-          style={[
-            styles.inputResposta,
-            {
-              backgroundColor: tema.superficie,
-              borderColor: tema.borda,
-              color: tema.texto,
-            },
-          ]}
-        />
+        <View style={styles.linhaResposta}>
+          {questao.aceitaNegativo ? (
+            <Pressable
+              onPress={() => setRespostaTexto((atual) => inverterSinal(atual))}
+              accessibilityRole="button"
+              accessibilityLabel="Trocar o sinal da resposta"
+              style={({ pressed }) => [
+                styles.botaoSinal,
+                { backgroundColor: tema.superficieSecundaria, opacity: pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Text style={[styles.textoSinal, { color: tema.texto }]}>±</Text>
+            </Pressable>
+          ) : null}
+
+          <TextInput
+            value={respostaTexto}
+            onChangeText={(texto) => setRespostaTexto(normalizarEntradaNumerica(texto))}
+            placeholder="Resposta"
+            placeholderTextColor={tema.textoSecundario}
+            // No Android o teclado `numeric` não tem tecla de sinal; o teclado
+            // padrão tem. Questões sem negativos continuam no number-pad.
+            keyboardType={questao.aceitaNegativo ? 'default' : 'number-pad'}
+            autoCorrect={false}
+            autoCapitalize="none"
+            accessibilityLabel={
+              questao.aceitaNegativo
+                ? 'Sua resposta. Para negativa, use o botão de sinal.'
+                : 'Sua resposta'
+            }
+            returnKeyType="done"
+            onSubmitEditing={verificarResposta}
+            autoFocus={!questao.aceitaNegativo}
+            style={[
+              styles.inputResposta,
+              {
+                backgroundColor: tema.superficie,
+                borderColor: mensagemErro ? tema.perigoTexto : tema.bordaControle,
+                color: tema.texto,
+              },
+            ]}
+          />
+        </View>
 
         {mensagemErro ? (
-          <Text style={[styles.erro, { color: tema.perigo }]}>{mensagemErro}</Text>
+          <Text
+            accessibilityLiveRegion="polite"
+            accessibilityRole="alert"
+            style={[styles.erro, { color: tema.perigoTexto }]}
+          >
+            {mensagemErro}
+          </Text>
         ) : null}
 
         <Botao rotulo="Responder" aoTocar={verificarResposta} />
-      </View>
+      </ScrollView>
 
-      {/* Rodapé com Soneca */}
       <View style={[styles.rodape, { borderTopColor: tema.borda, borderTopWidth: 1 }]}>
-        {sonecasRestantes > 0 ? (
-          <Botao
-            rotulo={`Soneca (${alarme.soneca_minutos} min) · ${sonecasRestantes} restante${
-              sonecasRestantes === 1 ? '' : 's'
-            }`}
-            variante="secundario"
-            aoTocar={acionarSoneca}
-          />
-        ) : (
-          <Text style={[styles.sonecaEsgotada, { color: tema.textoSecundario }]}>
-            Limite de sonecas esgotado — resolva para desligar
-          </Text>
-        )}
-
-        <Pressable onPress={() => { player.pause(); aoConcluir(); }} style={styles.sairSim}>
-          <Text style={[styles.sairSimTexto, { color: tema.textoSuave }]}>
-            Cancelar teste
-          </Text>
-        </Pressable>
+        {sonecasCarregadas ? rodapeSoneca : <View style={styles.espacoRodape} />}
+        {escape}
       </View>
     </KeyboardAvoidingView>
   );
@@ -274,14 +377,14 @@ const styles = StyleSheet.create({
   circuloOk: {
     width: 60,
     height: 60,
-    borderRadius: 30,
+    borderRadius: raio.full,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 18,
   },
-  tituloOk: { fontSize: 22, fontWeight: '600' },
-  subOk: { fontSize: 14, marginTop: 6 },
+  tituloOk: { fontSize: tipografia.subtituloSecao, fontWeight: '600' },
+  subOk: { fontSize: tipografia.corpoMenor, marginTop: 6 },
   botaoVoltar: { marginTop: 28, width: 160 },
   topoSemDesafio: {
     flex: 1,
@@ -290,17 +393,17 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   tagTocando: {
-    fontSize: 12,
+    fontSize: tipografia.micro,
     fontWeight: '600',
     letterSpacing: 1.5,
   },
   horarioGrande: {
-    fontSize: 64,
+    fontSize: tipografia.display,
     fontWeight: '300',
     fontVariant: ['tabular-nums'],
     marginTop: 8,
   },
-  rotuloAlarme: { fontSize: 16, marginTop: 6 },
+  rotuloAlarme: { fontSize: tipografia.entrada, marginTop: 6 },
   cabecalho: {
     flexDirection: 'row',
     alignItems: 'baseline',
@@ -308,23 +411,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 14,
     borderBottomWidth: 1,
+    gap: 12,
   },
-  topoInfo: { flexDirection: 'row', alignItems: 'baseline', gap: 10 },
+  topoInfo: { flexDirection: 'row', alignItems: 'baseline', gap: 10, flexShrink: 1 },
   horarioTopo: {
-    fontSize: 24,
+    fontSize: tipografia.valorGrande,
     fontWeight: '300',
     fontVariant: ['tabular-nums'],
   },
-  rotuloTopo: { fontSize: 14 },
-  progresso: { fontSize: 13, fontVariant: ['tabular-nums'] },
+  rotuloTopo: { fontSize: tipografia.corpoMenor, flexShrink: 1 },
+  progresso: { fontSize: tipografia.apoio, fontVariant: ['tabular-nums'] },
   miolo: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: 20,
+    paddingVertical: 20,
     gap: 12,
   },
-  categoriaTag: { fontSize: 13, fontWeight: '600' },
-  subQuestao: { fontSize: 15, marginTop: -6 },
+  // Acima de 1,3× o conteúdo encosta no topo e rola, em vez de comprimir.
+  mioloCompacto: { justifyContent: 'flex-start' },
+  categoriaTag: { fontSize: tipografia.apoio, fontWeight: '600' },
+  subQuestao: { fontSize: tipografia.corpo, marginTop: -6 },
   caixaEquacao: {
     borderRadius: 14,
     borderWidth: 1,
@@ -332,30 +439,48 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     alignItems: 'center',
   },
+  // Sem numberOfLines: equação que não couber quebra em vez de truncar.
   equacao: {
-    fontSize: 28,
+    fontSize: tipografia.equacao,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
+    textAlign: 'center',
   },
+  linhaResposta: { flexDirection: 'row', alignItems: 'stretch', gap: 10 },
+  botaoSinal: {
+    width: ALVO,
+    minHeight: ALVO,
+    borderRadius: raio.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  textoSinal: { fontSize: 26, fontWeight: '500' },
   inputResposta: {
+    flex: 1,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: raio.md,
     paddingVertical: 14,
     paddingHorizontal: 16,
+    minHeight: ALVO,
     fontSize: 20,
     fontVariant: ['tabular-nums'],
     textAlign: 'center',
   },
-  erro: { fontSize: 13, textAlign: 'center' },
+  erro: { fontSize: tipografia.apoio, textAlign: 'center' },
   rodape: {
     padding: 20,
     gap: 10,
   },
   sonecaEsgotada: {
-    fontSize: 12,
+    fontSize: tipografia.micro,
     textAlign: 'center',
     paddingVertical: 6,
   },
-  sairSim: { alignItems: 'center', paddingVertical: 4 },
-  sairSimTexto: { fontSize: 12 },
+  espacoRodape: { minHeight: ALVO },
+  alvoTexto: {
+    minHeight: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  textoDiscreto: { fontSize: tipografia.apoio },
 });

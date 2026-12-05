@@ -1,15 +1,17 @@
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { buscarPerfil, entrar } from './src/api/auth';
+import { buscarAlarme } from './src/api/alarmes';
+import { buscarPerfil } from './src/api/auth';
 import {
   apagarSessao,
   lerCacheAlarmes,
   lerSessao,
   salvarSessao,
 } from './src/servicos/armazenamento';
+import { registrarExpiraSessao } from './src/servicos/http';
 import { tokenExpirado } from './src/servicos/jwt';
 import { useTema } from './src/tema';
 import { TelaAlarmes } from './src/telas/TelaAlarmes';
@@ -17,11 +19,22 @@ import { TelaDesafioAlarme } from './src/telas/TelaDesafioAlarme';
 import { TelaLogin } from './src/telas/TelaLogin';
 import { Alarme, Sessao } from './src/tipos';
 
+interface AlarmeTocando {
+  alarme: Alarme;
+  /** true quando aberto pelo "Testar" da lista; false quando é o alarme de verdade. */
+  modoTeste: boolean;
+}
+
 export default function App() {
-  const tema = useTema();3
+  const tema = useTema();
   const [sessao, setSessao] = useState<Sessao | null>(null);
   const [verificando, setVerificando] = useState(true);
-  const [alarmeTocando, setAlarmeTocando] = useState<Alarme | null>(null);
+  const [alarmeTocando, setAlarmeTocando] = useState<AlarmeTocando | null>(null);
+  const sessaoRef = useRef<Sessao | null>(null);
+
+  useEffect(() => {
+    sessaoRef.current = sessao;
+  }, [sessao]);
 
   useEffect(() => {
     async function restaurar() {
@@ -30,9 +43,7 @@ export default function App() {
         try {
           const anterior = JSON.parse(salva) as Sessao;
           if (!tokenExpirado(anterior.token)) {
-            const usuarioAtual = await buscarPerfil(anterior).catch(
-              () => anterior.usuario,
-            );
+            const usuarioAtual = await buscarPerfil(anterior).catch(() => anterior.usuario);
             setSessao({ token: anterior.token, usuario: usuarioAtual });
             setVerificando(false);
             return;
@@ -48,21 +59,61 @@ export default function App() {
     restaurar();
   }, []);
 
+  // 401 em qualquer requisição autenticada → limpa a sessão e volta ao login.
+  useEffect(() => {
+    registrarExpiraSessao(() => {
+      apagarSessao().catch(() => {});
+      setAlarmeTocando(null);
+      setSessao(null);
+    });
+    return () => registrarExpiraSessao(null);
+  }, []);
+
   useEffect(() => {
     if (Platform.OS === 'web') {
       return;
     }
-    const sub = Notifications.addNotificationResponseReceivedListener(
-      async (resposta) => {
-        const alarmeId = resposta.notification.request.content.data?.alarmeId;
-        if (typeof alarmeId !== 'string') return;
-        const emCache = await lerCacheAlarmes();
-        const encontrado = emCache.find((a) => a.id === alarmeId);
-        if (encontrado) {
-          setAlarmeTocando(encontrado);
+
+    async function abrirDoAlarme(alarmeId: string) {
+      const atual = sessaoRef.current;
+      // Revalida pela API antes de abrir o desafio: o cache pode estar velho
+      // (horário/desafios editados em outro aparelho, alarme desativado). Se a
+      // rede falhar, usa o cache — melhor abrir com dados antigos do que não tocar.
+      if (atual) {
+        try {
+          const fresco = await buscarAlarme(atual, alarmeId);
+          if (fresco && !fresco.excluido) {
+            setAlarmeTocando({ alarme: fresco, modoTeste: false });
+            return;
+          }
+        } catch {
+          // segue para o cache
         }
-      },
-    );
+      }
+      const emCache = await lerCacheAlarmes();
+      const encontrado = emCache.find((a) => a.id === alarmeId);
+      if (encontrado) {
+        setAlarmeTocando({ alarme: encontrado, modoTeste: false });
+      }
+    }
+
+    const sub = Notifications.addNotificationResponseReceivedListener((resposta) => {
+      const alarmeId = resposta.notification.request.content.data?.alarmeId;
+      if (typeof alarmeId === 'string') {
+        abrirDoAlarme(alarmeId);
+      }
+    });
+
+    // App aberto a partir de uma notificação com o processo frio.
+    Notifications.getLastNotificationResponseAsync()
+      .then((resposta) => {
+        const alarmeId = resposta?.notification.request.content.data?.alarmeId;
+        if (typeof alarmeId === 'string') {
+          abrirDoAlarme(alarmeId);
+        }
+      })
+      .catch(() => {});
+
     return () => sub.remove();
   }, []);
 
@@ -88,15 +139,19 @@ export default function App() {
           </View>
         ) : alarmeTocando ? (
           <TelaDesafioAlarme
-            alarme={alarmeTocando}
+            // Muda o alarme (teste A → alarme real B) ou alterna real/teste:
+            // remonta o componente e zera índice, questão e sonecas de uma vez.
+            key={`${alarmeTocando.alarme.id}-${alarmeTocando.modoTeste ? 'teste' : 'real'}`}
+            alarme={alarmeTocando.alarme}
+            modoTeste={alarmeTocando.modoTeste}
             aoConcluir={() => setAlarmeTocando(null)}
           />
-        ) : !sessao ? ( 
+        ) : !sessao ? (
           <TelaLogin aoEntrar={entrou} />
         ) : (
           <TelaAlarmes
             sessao={sessao}
-            aoTestarAlarme={(alarme) => setAlarmeTocando(alarme)}
+            aoTestarAlarme={(alarme) => setAlarmeTocando({ alarme, modoTeste: true })}
             aoSair={sair}
           />
         )}
