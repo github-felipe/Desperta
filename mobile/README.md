@@ -55,6 +55,31 @@ app.json             # plugins do Expo e permissões Android
 **Não existe `src/app/`.** O app não usa Expo Router: a navegação é estado em
 `App.tsx`.
 
+### Permissões Android
+
+O app declara o mínimo: agenda exata, vibração, reinício e o que o player de
+áudio em segundo plano exige (`MODIFY_AUDIO_SETTINGS`, `FOREGROUND_SERVICE`,
+`FOREGROUND_SERVICE_MEDIA_PLAYBACK` — o despertador toca com a tela bloqueada).
+Duas armadilhas custaram permissão sensível no manifesto, e ambas estão travadas
+por `android.blockedPermissions` + asserção negativa em `verificar`:
+
+- `expo-audio` liga `android.permission.RECORD_AUDIO` por padrão. O app só
+  **toca** áudio (0 arquivos gravam), e `microphonePermission: false` cobre
+  apenas o iOS — no Android a chave é `recordAudioAndroid: false`. O par
+  `FOREGROUND_SERVICE_MICROPHONE` só entraria com `enableBackgroundRecording`,
+  que também não é usado; ambos estão na lista de proibidas do script.
+- O template base do Expo (`@expo/config-plugins`, `getAndroidManifestTemplate`)
+  grava `SYSTEM_ALERT_WINDOW` e `READ/WRITE_EXTERNAL_STORAGE` em
+  `android/app/src/main/`, ou seja, **em release**. Não confunda com a cópia em
+  `src/debug/` do React Native: aquela é só o overlay de dev, esta é a mesma
+  permissão no manifesto principal. A escolha de áudio personalizado usa
+  `DocumentPicker` com `copyToCacheDirectory` (SAF/`ACTION_OPEN_DOCUMENT`), que
+  não precisa de storage amplo; o despertador é notificação, não overlay.
+
+Se algum dia uma delas passar a ser necessária, remova-a de `blockedPermissions`
+em `app.json` **e** da lista `proibidas` em `scripts/verifica-manifest.cjs`,
+documentando o motivo.
+
 ## Verificação
 
 ```bash
@@ -67,8 +92,11 @@ npx expo-doctor     # dependências e configuração do Expo
 `expo-notifications` e `AsyncStorage` simulados. Ele cobre o que dá para provar
 sem aparelho: gerador de desafios sem questões impossíveis, limite de sonecas
 persistido, soneca sobrevivendo à sincronização, teto de notificações do iOS,
-alarme de ocorrência única sendo reagendado, contraste WCAG dos dois temas e a
-permissão `SCHEDULE_EXACT_ALARM` no manifesto gerado.
+alarme de ocorrência única sendo reagendado, contraste WCAG dos dois temas e as
+permissões do manifesto gerado — nas duas direções: as que precisam existir
+(`SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`, `VIBRATE`) e as que **não
+podem** existir (sensíveis sem uso: `RECORD_AUDIO`, `SYSTEM_ALERT_WINDOW`,
+`READ/WRITE_EXTERNAL_STORAGE`).
 
 O que **não** é coberto e exige device: áudio em modo silencioso/segundo plano,
 notificação com o app morto, Doze real e `alarmClock` de ponta a ponta.
