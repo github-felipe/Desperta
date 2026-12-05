@@ -1,14 +1,33 @@
 # Desperta
 
-Aplicativo open-source de despertador com desafios modulares para acordar, construído com **React Native (Expo + TypeScript)** no front-end e **Golang** no back-end preparado para rodar localmente ou na **AWS (100% Always Free: Lambda + Function URL + DynamoDB)**.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Expo SDK 58](https://img.shields.io/badge/Expo%20SDK-58-000.svg)](mobile/package.json)
+[![Node 20+](https://img.shields.io/badge/node-20%2B-339933.svg)](https://nodejs.org)
+
+Aplicativo open-source de despertador com desafios modulares para acordar, construído com **React Native (Expo SDK 58 + TypeScript)** no front-end e **Golang** no back-end preparado para rodar localmente ou na **AWS (100% Always Free: Lambda + Function URL + DynamoDB)**.
+
+Licenciado sob a **MIT** — veja [LICENSE](LICENSE).
 
 ## Arquitetura do Monorepo
 
 ```text
-├── mobile/      # App React Native (Expo SDK 58 + TypeScript)
-├── backend/     # API HTTP em Go (servidor local ou AWS Lambda ARM64)
-├── curl/        # Payloads JSON e comandos curl para testar o CRUD pelo terminal
-└── .gitignore   # Protege .env, tokens, samconfig.toml e dados locais
+├── mobile/         # App React Native (Expo SDK 58 + TypeScript)
+│   ├── App.tsx     # Entrada: navegação manual por estado (sem Expo Router)
+│   ├── src/
+│   │   ├── telas/        # TelaLogin, TelaAlarmes, TelaDesafioAlarme
+│   │   ├── componentes/  # Botao, Campo, CabecalhoApp, FormularioAlarme, modais
+│   │   ├── servicos/     # http (API Go), jwt, armazenamento, agendaLocal, sons
+│   │   ├── desafios/     # catalogo.ts (metadados) + gerador.ts (questões)
+│   │   ├── api/          # Clientes de API tipados (auth, alarmes)
+│   │   ├── utils/        # formatar.ts (datas), numero.ts (entrada numérica)
+│   │   ├── config.ts     # API_URL + ROTAS (lê EXPO_PUBLIC_API_URL)
+│   │   └── tipos.ts / tema.ts
+│   └── app.json    # Config Expo (plugins: notifications, audio, secure-store)
+├── backend/        # API HTTP em Go (servidor local ou AWS Lambda ARM64)
+├── curl/           # Payloads JSON e comandos curl para testar o CRUD pelo terminal
+├── LICENSE         # MIT do projeto
+├── CONTRIBUTING.md # Setup, verificações e convenção de PR
+└── .gitignore      # Protege .env, tokens, samconfig.toml e dados locais
 ```
 
 ### Desafios disponíveis (extensível por categoria)
@@ -18,6 +37,14 @@ Aplicativo open-source de despertador com desafios modulares para acordar, const
   - **Equação de 2º grau:** geradas a partir de raízes inteiras (opção entre pedir a maior raiz ou a soma das raízes).
 
 Cada desafio adicionado ao despertador possui suas próprias configurações (quantidade, nível de dificuldade `facil | medio | dificil` e opções específicas).
+
+---
+
+## Pré-requisitos
+
+- **Node.js 20+** (exigido pelo Expo SDK 58 / React Native 0.88 / React 19) — `node -v`.
+- **Go 1.23+** — `go version`.
+- **Expo Go** no celular, na mesma rede Wi-Fi da máquina (opcional; o app também abre em emulador).
 
 ---
 
@@ -50,6 +77,46 @@ cp .env.example .env
 ```bash
 npx expo start -c
 ```
+
+---
+
+## Testes
+
+**Backend** — há suíte real (handlers, limite de payload, rate-limit, isolamento entre usuários):
+
+```bash
+cd backend && make test        # ou: go test -v ./...
+```
+
+**Mobile** — ainda sem testes automatizados; o fluxo verificado manualmente é:
+
+```bash
+cd backend && go run ./cmd/api        # terminal 1
+cd mobile && npx expo start -c        # terminal 2
+```
+
+1. Registrar conta (ou `register` pelo `curl/README.md`).
+2. Criar um alarme com um desafio de aritmética e salvar.
+3. Tocar ▶ na linha do alarme → a tela de desafio abre tocando o som.
+4. Errar uma resposta (mensagem de erro + haptics) e acertar todas (tela "Alarme desligado").
+5. Testar "Soneca" e conferir a notificação agendada com `getAllScheduledNotificationsAsync` se estiver em device.
+6. Verificação estática obrigatória antes de qualquer commit: `cd mobile && npx tsc --noEmit`.
+
+## Documentação do mobile
+
+- [mobile/README.md](mobile/README.md) — o app em 30 linhas: rodar, verificar, estrutura.
+- [mobile/docs/desenvolvimento.md](mobile/docs/desenvolvimento.md) — convenções reais (navegação manual, tokens, alvos de toque, armadilhas do Expo SDK 58). O `mobile/AGENTS.md` ainda é o template genérico do Expo e não descreve este projeto.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — setup, verificações antes do PR, convenção de commits.
+
+---
+
+## Comportamento do despertador (semântica que a UI não explica)
+
+- **"Uma vez"** (alarme sem dias da semana) toca **uma única vez** — hoje ou amanhã, no primeiro horário disponível — e não reagenda sozinho. Para repetir, edite o alarme ou marque os dias.
+- **Horário é sempre o do aparelho.** A API guarda `HH:MM` sem fuso; se você viajar para outro fuso, os alarmes passam a tocar no horário local novo (o app re-agenda ao abrir). Não há "fuso do cadastro".
+- **Desligar exige o desafio** quando há desafios configurados. Sem desafios, o alarme desliga com um toque.
+- **Sonecas são por alarme e por dia:** o contador vive no aparelho; matar o app não devolve sonecas.
+- Na web a sessão **não** é persistida — um reload pede login de novo (o token não fica em `localStorage`).
 
 ---
 
@@ -110,3 +177,14 @@ Ao final do deploy, o SAM exibirá `ApiUrl`. Coloque essa URL em `mobile/.env` c
 4. **Recomendado no painel da AWS e GitHub:**
    - Crie um alerta no **AWS Budgets** para **US$ 0,01**;
    - Ative **Secret Scanning / Push Protection** nas configurações de segurança do repositório no GitHub.
+
+---
+
+## Licença
+
+MIT — © 2026 Desperta contributors. Veja [LICENSE](LICENSE).
+
+O arquivo [mobile/LICENSE-expo-template.md](mobile/LICENSE-expo-template.md) é a
+licença MIT do template oficial do Expo (`Copyright (c) 2015-present 650
+Industries, Inc.`), de onde o app partiu; ela cobre o código de exemplo do
+template, não o Desperta.
