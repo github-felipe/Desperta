@@ -7,9 +7,9 @@ import (
 	"net/http"
 )
 
-// erroCorpoExcedeLimite marca corpo maior que o permitido por LimitBody.
-// Precisa ser um tipo (e nao so uma string) para o handler mapear ao status
-// 413 do contrato sem inspecionar texto de mensagem.
+// errCorpoExcedeLimite marca corpo maior que o permitido por LimitBody.
+// E uma sentinela (comparada com errors.Is) para o handler mapear ao status 413
+// do contrato sem depender do texto da mensagem.
 var errCorpoExcedeLimite = errors.New("corpo da requisicao excede o limite permitido")
 
 func escreverJSON(w http.ResponseWriter, status int, payload any) {
