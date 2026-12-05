@@ -187,7 +187,7 @@ export function SeletorAudioModal({
             {personalizadoSelecionado ? (
               <View style={[styles.linha, { borderBottomWidth: 1, borderBottomColor: tema.borda }]}>
                 <View style={styles.linhaEsquerda}>
-                  <Ionicons name="checkmark-circle" size={20} color={tema.acento} />
+                  <Ionicons name="checkmark-circle" size={20} color={tema.acentoTextoPlano} />
                   <View style={styles.textos}>
                     <Text style={[styles.nomeSom, { color: tema.texto }]} numberOfLines={1}>
                       {audioNomeAtual || 'Áudio do aparelho'}

@@ -112,7 +112,10 @@ export function FormularioAlarme({
 
   return (
     <Modal visible animationType="slide" onRequestClose={aoCancelar}>
-      <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
+      <SafeAreaView
+        style={[styles.tela, { backgroundColor: tema.fundo }]}
+        accessibilityViewIsModal
+      >
         {/* Barra superior estilo relógio nativo */}
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
           <Pressable
@@ -170,6 +173,9 @@ export function FormularioAlarme({
               <>
                 <Pressable
                   onPress={() => setMostrarPickerAndroid(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Horário do alarme: ${dados.horario}`}
+                  accessibilityHint="Abre o seletor de horário"
                   style={styles.horarioBotao}
                 >
                   <Text style={[styles.horarioGrande, { color: tema.texto }]}>
@@ -197,9 +203,10 @@ export function FormularioAlarme({
                   placeholder="07:00"
                   placeholderTextColor={tema.textoSecundario}
                   maxLength={5}
+                  accessibilityLabel="Horário do alarme, formato 24 horas"
                   style={[
                     styles.horarioWebInput,
-                    { color: tema.texto, borderColor: tema.borda },
+                    { color: tema.texto, borderColor: tema.bordaControle },
                   ]}
                 />
                 <Text style={[styles.horarioDica, { color: tema.textoSecundario }]}>
@@ -271,6 +278,8 @@ export function FormularioAlarme({
                 onChangeText={(rotulo) => setDados((prev) => ({ ...prev, rotulo }))}
                 placeholder="Despertador"
                 placeholderTextColor={tema.textoSecundario}
+                accessibilityLabel="Nome do alarme"
+                returnKeyType="done"
                 style={[styles.inputInline, { color: tema.textoSecundario }]}
               />
             </View>
