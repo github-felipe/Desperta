@@ -12,9 +12,10 @@ interface RespostaItem {
   message?: string;
 }
 
-export async function listarAlarmes(sessao: Sessao): Promise<Alarme[]> {
+export async function listarAlarmes(sessao: Sessao, sinal?: AbortSignal): Promise<Alarme[]> {
   const resposta = await requisicao<RespostaLista>(ROTAS.alarmes, {
     token: sessao.token,
+    sinal,
   });
   return resposta.data;
 }

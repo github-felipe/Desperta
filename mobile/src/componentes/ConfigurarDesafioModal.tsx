@@ -25,6 +25,49 @@ interface ConfigurarDesafioModalProps {
 
 const DIFICULDADES: Dificuldade[] = ['facil', 'medio', 'dificil'];
 
+/**
+ * Botão de passo (alvo 48, pílula visual 32) — mesma regra do formulário de
+ * alarme. Nos limites fica de fato desabilitado, não apenas sem efeito.
+ */
+function PassoDesafio({
+  rotulo,
+  sinal,
+  desabilitado,
+  aoTocar,
+  tema,
+}: {
+  rotulo: string;
+  sinal: string;
+  desabilitado: boolean;
+  aoTocar: () => void;
+  tema: ReturnType<typeof useTema>;
+}) {
+  return (
+    <Pressable
+      onPress={aoTocar}
+      disabled={desabilitado}
+      accessibilityRole="button"
+      accessibilityLabel={rotulo}
+      accessibilityState={{ disabled: desabilitado }}
+      style={({ pressed }) => [
+        styles.stepAlvo,
+        { opacity: pressed && !desabilitado ? 0.7 : 1 },
+      ]}
+    >
+      <View style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}>
+        <Text
+          style={[
+            styles.stepTxt,
+            { color: desabilitado ? tema.textoSecundario : tema.texto },
+          ]}
+        >
+          {sinal}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
 export function ConfigurarDesafioModal({
   desafio,
   aoSalvar,
@@ -88,12 +131,24 @@ export function ConfigurarDesafioModal({
     >
       <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
-          <Pressable onPress={aoFechar} hitSlop={8}>
+          <Pressable
+            onPress={aoFechar}
+            accessibilityRole="button"
+            accessibilityLabel="Cancelar e fechar"
+            style={styles.acaoBarraAlvo}
+          >
             <Text style={[styles.acaoBarra, { color: tema.textoSecundario }]}>Cancelar</Text>
           </Pressable>
-          <Text style={[styles.tituloBarra, { color: tema.texto }]}>{meta.nome}</Text>
-          <Pressable onPress={() => aoSalvar(rascunho)} hitSlop={8}>
-            <Text style={[styles.acaoSalvar, { color: tema.acento }]}>Concluir</Text>
+          <Text accessibilityRole="header" style={[styles.tituloBarra, { color: tema.texto }]}>
+            {meta.nome}
+          </Text>
+          <Pressable
+            onPress={() => aoSalvar(rascunho)}
+            accessibilityRole="button"
+            accessibilityLabel="Concluir e salvar o desafio"
+            style={styles.acaoBarraAlvo}
+          >
+            <Text style={[styles.acaoSalvar, { color: tema.acentoTextoPlano }]}>Concluir</Text>
           </Pressable>
         </View>
 
@@ -136,22 +191,28 @@ export function ConfigurarDesafioModal({
             {/* Quantidade */}
             <View style={styles.linha}>
               <Text style={[styles.rotuloLinha, { color: tema.texto }]}>Quantidade</Text>
-              <View style={styles.stepper}>
-                <Pressable
-                  onPress={() => alterarQuantidade(-1)}
-                  style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}
-                >
-                  <Text style={[styles.stepTxt, { color: tema.texto }]}>−</Text>
-                </Pressable>
+              <View
+                style={styles.stepper}
+                accessibilityLabel="Quantidade de questões"
+                accessibilityValue={{ min: 1, max: 10, now: rascunho.quantidade }}
+              >
+                <PassoDesafio
+                  rotulo="Diminuir quantidade de questões"
+                  sinal="−"
+                  desabilitado={rascunho.quantidade <= 1}
+                  aoTocar={() => alterarQuantidade(-1)}
+                  tema={tema}
+                />
                 <Text style={[styles.stepValor, { color: tema.texto }]}>
                   {rascunho.quantidade}
                 </Text>
-                <Pressable
-                  onPress={() => alterarQuantidade(1)}
-                  style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}
-                >
-                  <Text style={[styles.stepTxt, { color: tema.texto }]}>+</Text>
-                </Pressable>
+                <PassoDesafio
+                  rotulo="Aumentar quantidade de questões"
+                  sinal="+"
+                  desabilitado={rascunho.quantidade >= 10}
+                  aoTocar={() => alterarQuantidade(1)}
+                  tema={tema}
+                />
               </View>
             </View>
 
@@ -159,6 +220,7 @@ export function ConfigurarDesafioModal({
             <View style={[styles.blocoSegmentado, { borderTopColor: tema.borda }]}>
               <Text style={[styles.rotuloLinha, { color: tema.texto }]}>Dificuldade</Text>
               <View
+                accessibilityRole="tablist"
                 style={[
                   styles.trilhoSegmento,
                   { backgroundColor: tema.superficieSecundaria },
@@ -170,15 +232,25 @@ export function ConfigurarDesafioModal({
                     <Pressable
                       key={dif}
                       onPress={() => alterarDificuldade(dif)}
+                      accessibilityRole="tab"
+                      accessibilityLabel={ROTULOS_DIFICULDADE[dif]}
+                      accessibilityState={{ selected: ativo }}
+                      // Ativo = superficie + bordaControle (3,14:1), não laranja:
+                      // é escolha dentro de um campo, não a ação da tela. O
+                      // laranja aqui dava ao seletor mais peso que o "Concluir".
                       style={[
                         styles.segmento,
-                        ativo && { backgroundColor: tema.acento },
+                        ativo && {
+                          backgroundColor: tema.superficie,
+                          borderColor: tema.bordaControle,
+                          borderWidth: 1,
+                        },
                       ]}
                     >
                       <Text
                         style={[
                           styles.textoSegmento,
-                          { color: ativo ? tema.acentoTexto : tema.textoSecundario },
+                          { color: ativo ? tema.texto : tema.textoSecundario },
                         ]}
                       >
                         {ROTULOS_DIFICULDADE[dif]}
@@ -239,9 +311,16 @@ export function ConfigurarDesafioModal({
                       <Pressable
                         key={opt.valor}
                         onPress={() => alterarOpcao('objetivo', opt.valor)}
+                        accessibilityRole="tab"
+                        accessibilityLabel={opt.label}
+                        accessibilityState={{ selected: ativo }}
                         style={[
                           styles.segmento,
-                          ativo && { backgroundColor: tema.superficie },
+                          ativo && {
+                            backgroundColor: tema.superficie,
+                            borderColor: tema.bordaControle,
+                            borderWidth: 1,
+                          },
                         ]}
                       >
                         <Text
@@ -282,6 +361,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   acaoBarra: { fontSize: 15 },
+  acaoBarraAlvo: {
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: 'center',
+  },
   tituloBarra: { fontSize: 16, fontWeight: '600' },
   acaoSalvar: { fontSize: 15, fontWeight: '600' },
   conteudo: { padding: 16, gap: 16 },
@@ -320,9 +404,15 @@ const styles = StyleSheet.create({
   },
   rotuloLinha: { fontSize: 15 },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stepAlvo: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   stepBtn: {
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',

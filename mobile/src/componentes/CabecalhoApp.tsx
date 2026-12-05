@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useTema } from '../tema';
 import { Alarme } from '../tipos';
 
@@ -17,11 +17,18 @@ export function CabecalhoApp({
   aoSair,
 }: CabecalhoAppProps) {
   const tema = useTema();
+  const { fontScale } = useWindowDimensions();
+  // Título (28 pt) + subtítulo + "Sair" + "+" na mesma linha é o que quebra
+  // primeiro com fonte ampliada. A partir de 1,3x as ações descem para a linha
+  // do subtítulo; o título nunca trunca, porque é o nome da tela.
+  const empilhado = fontScale > 1.3;
 
   return (
-    <View style={[styles.container, { backgroundColor: tema.fundo }]}>
+    <View style={[styles.container, empilhado && styles.containerEmpilhado, { backgroundColor: tema.fundo }]}>
       <View style={styles.esquerda}>
-        <Text style={[styles.titulo, { color: tema.texto }]}>Alarmes</Text>
+        <Text accessibilityRole="header" style={[styles.titulo, { color: tema.texto }]}>
+          Alarmes
+        </Text>
         <Text style={[styles.subtitulo, { color: tema.textoSecundario }]} numberOfLines={1}>
           {proximo
             ? `Próximo: ${proximo.horario} · ${proximo.rotulo}`
@@ -30,12 +37,18 @@ export function CabecalhoApp({
       </View>
 
       <View style={styles.acoes}>
-        <Pressable onPress={aoSair} style={styles.botaoSair} hitSlop={8}>
+        <Pressable
+          onPress={aoSair}
+          accessibilityRole="button"
+          accessibilityLabel="Sair da conta"
+          style={({ pressed }) => [styles.botaoSair, { opacity: pressed ? 0.75 : 1 }]}
+        >
           <Text style={[styles.textoSair, { color: tema.textoSecundario }]}>Sair</Text>
         </Pressable>
 
         <Pressable
           onPress={aoAdicionar}
+          accessibilityRole="button"
           accessibilityLabel="Novo despertador"
           style={({ pressed }) => [
             styles.botaoMais,
@@ -59,6 +72,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
   },
+  containerEmpilhado: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 8,
+  },
   esquerda: {
     flex: 1,
   },
@@ -74,20 +92,26 @@ const styles = StyleSheet.create({
   acoes: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: 10,
   },
   botaoSair: {
+    // minHeight/minWidth de 48: `hitSlop` sobre texto de 14 pt dava ~34 dp de
+    // alvo, abaixo do piso. O texto não muda de tamanho — a área cresce.
+    minHeight: 48,
+    minWidth: 48,
     paddingHorizontal: 8,
-    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   textoSair: {
     fontSize: 14,
     fontWeight: '500',
   },
   botaoMais: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -32,19 +32,31 @@ export function ConfirmarExclusao({
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={aoCancelar}>
-      <View style={styles.fundo}>
+      <View style={[styles.fundo, { backgroundColor: tema.scrim }]}>
         <View
+          accessibilityViewIsModal
+          importantForAccessibility="yes"
           style={[
             styles.caixa,
             { backgroundColor: tema.superficie, borderColor: tema.borda },
           ]}
         >
-          <Text style={[styles.titulo, { color: tema.texto }]}>Excluir alarme?</Text>
+          <Text accessibilityRole="header" style={[styles.titulo, { color: tema.texto }]}>
+            Excluir alarme?
+          </Text>
           <Text style={[styles.texto, { color: tema.textoSecundario }]}>
             O despertador {tituloAlarme} será removido da sua conta e cancelado neste aparelho.
           </Text>
 
-          {erro ? <Text style={[styles.erro, { color: tema.perigo }]}>{erro}</Text> : null}
+          {erro ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              accessibilityRole="alert"
+              style={[styles.erro, { color: tema.perigoTexto }]}
+            >
+              {erro}
+            </Text>
+          ) : null}
 
           <View style={styles.botoes}>
             <View style={styles.botao}>

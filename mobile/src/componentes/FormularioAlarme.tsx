@@ -34,6 +34,58 @@ interface FormularioAlarmeProps {
   aoCancelar: () => void;
 }
 
+/**
+ * Botão de passo de um stepper.
+ *
+ * O alvo de toque é 48×48 (o Pressable inteiro); a pílula visual de 32 fica
+ * centrada dentro. No RN o `hitSlop` nunca ultrapassa o View pai, então o alvo
+ * tem de estar na geometria — antes eram 30×30 sem slop efetivo.
+ *
+ * Nos limites o botão fica de fato desabilitado (`disabled` + estado
+ * acessível), não apenas sem efeito: antes tocar em "−" com o valor mínimo não
+ * fazia nada e não avisava.
+ */
+function Passo({
+  rotulo,
+  sinal,
+  desabilitado,
+  aoTocar,
+  tema,
+}: {
+  rotulo: string;
+  sinal: string;
+  desabilitado: boolean;
+  aoTocar: () => void;
+  tema: ReturnType<typeof useTema>;
+}) {
+  return (
+    <Pressable
+      onPress={aoTocar}
+      disabled={desabilitado}
+      accessibilityRole="button"
+      accessibilityLabel={rotulo}
+      accessibilityState={{ disabled: desabilitado }}
+      style={({ pressed }) => [styles.stepAlvo, { opacity: pressed && !desabilitado ? 0.7 : 1 }]}
+    >
+      <View
+        style={[
+          styles.stepBtn,
+          { backgroundColor: tema.superficieSecundaria },
+        ]}
+      >
+        <Text
+          style={[
+            styles.stepTxt,
+            { color: desabilitado ? tema.textoSecundario : tema.texto },
+          ]}
+        >
+          {sinal}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
 export function FormularioAlarme({
   titulo,
   inicial,
@@ -115,19 +167,28 @@ export function FormularioAlarme({
       <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
         {/* Barra superior estilo relógio nativo */}
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
-          <Pressable onPress={aoCancelar} hitSlop={8}>
+          <Pressable
+            onPress={aoCancelar}
+            accessibilityRole="button"
+            accessibilityLabel="Cancelar e fechar"
+            style={styles.acaoBarraAlvo}
+          >
             <Text style={[styles.acaoBarra, { color: tema.textoSecundario }]}>
               Cancelar
             </Text>
           </Pressable>
-          <Text style={[styles.tituloBarra, { color: tema.texto }]}>{titulo}</Text>
-          <Pressable onPress={salvar} disabled={salvando} hitSlop={8}>
-            <Text
-              style={[
-                styles.acaoSalvar,
-                { color: tema.acento, opacity: salvando ? 0.5 : 1 },
-              ]}
-            >
+          <Text accessibilityRole="header" style={[styles.tituloBarra, { color: tema.texto }]}>
+            {titulo}
+          </Text>
+          <Pressable
+            onPress={salvar}
+            disabled={salvando}
+            accessibilityRole="button"
+            accessibilityLabel={salvando ? 'Salvando' : 'Salvar'}
+            accessibilityState={{ disabled: salvando, busy: salvando }}
+            style={styles.acaoBarraAlvo}
+          >
+            <Text style={[styles.acaoSalvar, { color: tema.acentoTextoPlano }]}>
               {salvando ? 'Salvando...' : 'Salvar'}
             </Text>
           </Pressable>
@@ -177,7 +238,7 @@ export function FormularioAlarme({
                   value={dados.horario}
                   onChangeText={(v) => setDados((prev) => ({ ...prev, horario: v }))}
                   placeholder="07:00"
-                  placeholderTextColor={tema.textoSuave}
+                  placeholderTextColor={tema.textoSecundario}
                   maxLength={5}
                   style={[
                     styles.horarioWebInput,
@@ -198,6 +259,10 @@ export function FormularioAlarme({
                   <Pressable
                     key={d.chave}
                     onPress={() => alternarDia(d.chave)}
+                    accessibilityRole="switch"
+                    accessibilityLabel={d.rotuloLongo}
+                    accessibilityHint="Liga ou desliga este dia"
+                    accessibilityState={{ checked: ativo }}
                     style={[
                       styles.diaCirculo,
                       {
@@ -221,7 +286,15 @@ export function FormularioAlarme({
             </View>
           </View>
 
-          {erro ? <Text style={[styles.erro, { color: tema.perigo }]}>{erro}</Text> : null}
+          {erro ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              accessibilityRole="alert"
+              style={[styles.erro, { color: tema.perigoTexto }]}
+            >
+              {erro}
+            </Text>
+          ) : null}
 
           {/* Nome e Som */}
           <View
@@ -236,7 +309,7 @@ export function FormularioAlarme({
                 value={dados.rotulo}
                 onChangeText={(rotulo) => setDados((prev) => ({ ...prev, rotulo }))}
                 placeholder="Despertador"
-                placeholderTextColor={tema.textoSuave}
+                placeholderTextColor={tema.textoSecundario}
                 style={[styles.inputInline, { color: tema.textoSecundario }]}
               />
             </View>
@@ -253,7 +326,7 @@ export function FormularioAlarme({
                 >
                   {nomeDoAudio(dados.audio, dados.audio_nome)}
                 </Text>
-                <Ionicons name="chevron-forward" size={16} color={tema.textoSuave} />
+                <Ionicons name="chevron-forward" size={16} color={tema.iconeDiscreto} />
               </View>
             </Pressable>
           </View>
@@ -262,7 +335,7 @@ export function FormularioAlarme({
           <View style={styles.blocoSecao}>
             <View style={styles.cabecalhoSecao}>
               <Text style={[styles.secao, { color: tema.textoSecundario }]}>DESAFIOS</Text>
-              <Text style={[styles.secaoDica, { color: tema.textoSuave }]}>
+              <Text style={[styles.secaoDica, { color: tema.textoSecundario }]}>
                 Toque para configurar
               </Text>
             </View>
@@ -297,7 +370,7 @@ export function FormularioAlarme({
                           {resumoDesafio(ch)}
                         </Text>
                       </View>
-                      <Ionicons name="chevron-forward" size={16} color={tema.textoSuave} />
+                      <Ionicons name="chevron-forward" size={16} color={tema.iconeDiscreto} />
                     </Pressable>
                   );
                 })
@@ -310,8 +383,8 @@ export function FormularioAlarme({
                   { borderTopWidth: 1, borderTopColor: tema.borda },
                 ]}
               >
-                <Ionicons name="add" size={18} color={tema.acento} />
-                <Text style={[styles.textoAdicionar, { color: tema.acento }]}>
+                <Ionicons name="add" size={18} color={tema.acentoTextoPlano} />
+                <Text style={[styles.textoAdicionar, { color: tema.acentoTextoPlano }]}>
                   Adicionar desafio
                 </Text>
               </Pressable>
@@ -329,22 +402,33 @@ export function FormularioAlarme({
             >
               <View style={styles.linha}>
                 <Text style={[styles.rotuloLinha, { color: tema.texto }]}>Intervalo</Text>
-                <View style={styles.stepper}>
-                  <Pressable
-                    onPress={() => alterarPasso('soneca_minutos', -1, 1, 30)}
-                    style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}
-                  >
-                    <Text style={[styles.stepTxt, { color: tema.texto }]}>−</Text>
-                  </Pressable>
+                <View
+                  style={styles.stepper}
+                  accessibilityLabel="Intervalo da soneca"
+                  accessibilityValue={{
+                    min: 1,
+                    max: 30,
+                    now: dados.soneca_minutos,
+                    text: `${dados.soneca_minutos} minutos`,
+                  }}
+                >
+                  <Passo
+                    rotulo="Diminuir intervalo da soneca"
+                    sinal="−"
+                    desabilitado={dados.soneca_minutos <= 1}
+                    aoTocar={() => alterarPasso('soneca_minutos', -1, 1, 30)}
+                    tema={tema}
+                  />
                   <Text style={[styles.stepValor, { color: tema.textoSecundario }]}>
                     {dados.soneca_minutos} min
                   </Text>
-                  <Pressable
-                    onPress={() => alterarPasso('soneca_minutos', 1, 1, 30)}
-                    style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}
-                  >
-                    <Text style={[styles.stepTxt, { color: tema.texto }]}>+</Text>
-                  </Pressable>
+                  <Passo
+                    rotulo="Aumentar intervalo da soneca"
+                    sinal="+"
+                    desabilitado={dados.soneca_minutos >= 30}
+                    aoTocar={() => alterarPasso('soneca_minutos', 1, 1, 30)}
+                    tema={tema}
+                  />
                 </View>
               </View>
 
@@ -354,22 +438,36 @@ export function FormularioAlarme({
                 <Text style={[styles.rotuloLinha, { color: tema.texto }]}>
                   Limite de vezes
                 </Text>
-                <View style={styles.stepper}>
-                  <Pressable
-                    onPress={() => alterarPasso('limite_sonecas', -1, 0, 5)}
-                    style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}
-                  >
-                    <Text style={[styles.stepTxt, { color: tema.texto }]}>−</Text>
-                  </Pressable>
+                <View
+                  style={styles.stepper}
+                  accessibilityLabel="Limite de sonecas"
+                  accessibilityValue={{
+                    min: 0,
+                    max: 5,
+                    now: dados.limite_sonecas,
+                    text:
+                      dados.limite_sonecas === 0
+                        ? 'Desligado'
+                        : `${dados.limite_sonecas} vezes`,
+                  }}
+                >
+                  <Passo
+                    rotulo="Diminuir limite de sonecas"
+                    sinal="−"
+                    desabilitado={dados.limite_sonecas <= 0}
+                    aoTocar={() => alterarPasso('limite_sonecas', -1, 0, 5)}
+                    tema={tema}
+                  />
                   <Text style={[styles.stepValor, { color: tema.textoSecundario }]}>
                     {dados.limite_sonecas === 0 ? 'Off' : `${dados.limite_sonecas}x`}
                   </Text>
-                  <Pressable
-                    onPress={() => alterarPasso('limite_sonecas', 1, 0, 5)}
-                    style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}
-                  >
-                    <Text style={[styles.stepTxt, { color: tema.texto }]}>+</Text>
-                  </Pressable>
+                  <Passo
+                    rotulo="Aumentar limite de sonecas"
+                    sinal="+"
+                    desabilitado={dados.limite_sonecas >= 5}
+                    aoTocar={() => alterarPasso('limite_sonecas', 1, 0, 5)}
+                    tema={tema}
+                  />
                 </View>
               </View>
             </View>
@@ -383,7 +481,7 @@ export function FormularioAlarme({
                 { backgroundColor: tema.superficie, borderColor: tema.borda },
               ]}
             >
-              <Text style={[styles.textoExcluir, { color: tema.perigo }]}>
+              <Text style={[styles.textoExcluir, { color: tema.perigoTexto }]}>
                 Excluir alarme
               </Text>
             </Pressable>
@@ -454,6 +552,13 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   acaoBarra: { fontSize: 15 },
+  acaoBarraAlvo: {
+    // Alvo de toque de 48 sem inflar o texto: a área cresce para dentro do
+    // padding de 14 que a barra já tem. `hitSlop` sobre 15 pt dava ~34 dp.
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: 'center',
+  },
   tituloBarra: { fontSize: 16, fontWeight: '600' },
   acaoSalvar: { fontSize: 15, fontWeight: '600' },
   conteudo: { padding: 16, paddingBottom: 40, gap: 18 },
@@ -478,15 +583,17 @@ const styles = StyleSheet.create({
   horarioDica: { fontSize: 12, marginTop: 4 },
   diasLinha: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    // flex: 1 nos chips divide a largura com gap de 4; antes era largura fixa
+    // de 34, que num chip de 7 dias em tela de 320 dp deixava alvos minúsculos.
+    gap: 4,
     width: '100%',
-    maxWidth: 300,
     marginTop: 18,
   },
   diaCirculo: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    flex: 1,
+    minHeight: 48,
+    // Pílula: a altura 48 com raio 24 dá o círculo sem depender da largura.
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -540,9 +647,16 @@ const styles = StyleSheet.create({
   },
   textoAdicionar: { fontSize: 15, fontWeight: '500' },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stepAlvo: {
+    // Alvo de 48; a pílula de 32 é desenhada dentro.
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   stepBtn: {
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',

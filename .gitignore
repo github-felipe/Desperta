@@ -30,3 +30,6 @@ mobile/web-build/
 *.key
 .DS_Store
 Thumbs.db
+
+# worktree local: node_modules compartilhado via symlink (nunca versionar)
+mobile/node_modules

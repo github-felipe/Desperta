@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { FlatList, Pressable, StyleSheet, Switch, Text, useWindowDimensions, View } from 'react-native';
 import {
   criarAlarme,
   editarAlarme,
@@ -9,9 +9,9 @@ import {
 } from '../api/alarmes';
 import { CabecalhoApp } from '../componentes/CabecalhoApp';
 import { FormularioAlarme } from '../componentes/FormularioAlarme';
-import { sincronizarAgendaLocal } from '../servicos/agendaLocal';
+import { sincronizarAgendaLocal, alarmeExatoPermitido } from '../servicos/agendaLocal';
 import { lerCacheAlarmes, salvarCacheAlarmes } from '../servicos/armazenamento';
-import { mensagemDe } from '../servicos/http';
+import { ehAborto, mensagemDe } from '../servicos/http';
 import { useTema } from '../tema';
 import { Alarme, criarAlarmePadrao, DadosAlarme, Sessao } from '../tipos';
 import { formatarDiasResumo, proximoAlarme } from '../utils/formatar';
@@ -28,11 +28,27 @@ export function TelaAlarmes({
   aoSair,
 }: TelaAlarmesProps) {
   const tema = useTema();
+  const { fontScale } = useWindowDimensions();
+  // Acima de 1,3x a linha não cabe na horizontal: horário + rótulo + controles
+  // passam de 154 dp de conteúdo, o que não existe em 360 dp de largura.
+  const empilhado = fontScale > 1.3;
+
   const [alarmes, setAlarmes] = useState<Alarme[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState('');
+  const [semAlarmeExato, setSemAlarmeExato] = useState(false);
   const [cadastrando, setCadastrando] = useState(false);
   const [editando, setEditando] = useState<Alarme | null>(null);
+
+  /**
+   * Só a resposta do carregamento mais recente pode escrever o estado.
+   *
+   * Antes, `carregar()` disparava no mount, no pull-to-refresh e depois de cada
+   * mutação sem guarda de sequência: numa rede lenta, a resposta antiga chegava
+   * por último e sobrescrevia a nova (alarme recém-apagado reaparecia).
+   */
+  const sequencia = useRef(0);
+  const emVoo = useRef<AbortController | null>(null);
 
   async function aplicarESincronizar(lista: Alarme[]) {
     setAlarmes(lista);
@@ -41,24 +57,40 @@ export function TelaAlarmes({
   }
 
   async function carregar() {
+    const minha = ++sequencia.current;
+    emVoo.current?.abort();
+    const controlador = new AbortController();
+    emVoo.current = controlador;
+
     setCarregando(true);
     setErro('');
     try {
-      const lista = await listarAlarmes(sessao);
+      const lista = await listarAlarmes(sessao, controlador.signal);
+      if (minha !== sequencia.current) return;
       await aplicarESincronizar(lista);
     } catch (e) {
+      if (ehAborto(e) || minha !== sequencia.current) return;
       setErro(mensagemDe(e));
       const cache = await lerCacheAlarmes();
+      if (minha !== sequencia.current) return;
+      // Só cai para o cache quando não há nada na tela; um erro de refresh não
+      // pode substituir a lista boa que já está visível pelo retrato offline.
       if (cache.length > 0 && alarmes.length === 0) {
         setAlarmes(cache);
       }
     } finally {
-      setCarregando(false);
+      if (minha === sequencia.current) {
+        setCarregando(false);
+      }
     }
   }
 
   useEffect(() => {
     carregar();
+    return () => {
+      emVoo.current?.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessao.token]);
 
   async function alternarAtivo(alarme: Alarme) {
@@ -82,7 +114,12 @@ export function TelaAlarmes({
       await carregar();
     } catch (e) {
       setErro(mensagemDe(e));
-      setAlarmes(alarmes);
+      // Rollback funcional sobre o estado ATUAL (não sobre o fechamento do
+      // render): se outra mutação já mexeu na lista, restaurar a cópia antiga
+      // inteira desfaria trabalho correto.
+      setAlarmes((atual) =>
+        atual.map((a) => (a.id === alarme.id ? { ...a, ativo: alarme.ativo } : a)),
+      );
     }
   }
 
@@ -106,6 +143,21 @@ export function TelaAlarmes({
     await carregar();
   }
 
+  // Android 14+ deixa o usuário revogar "Alarmes e lembretes". Sem a permissão
+  // o sistema cai para bestEffort e o toque atrasa sob Doze — o app continua
+  // mostrando o alarme como agendado, então o usuário precisa ser avisado.
+  useEffect(() => {
+    let ativo = true;
+    alarmeExatoPermitido()
+      .then((permitido) => {
+        if (ativo) setSemAlarmeExato(!permitido);
+      })
+      .catch(() => {});
+    return () => {
+      ativo = false;
+    };
+  }, []);
+
   return (
     <View style={[styles.tela, { backgroundColor: tema.fundo }]}>
       <CabecalhoApp
@@ -115,7 +167,21 @@ export function TelaAlarmes({
         aoSair={aoSair}
       />
 
-      {erro ? <Text style={[styles.erro, { color: tema.perigo }]}>{erro}</Text> : null}
+      {semAlarmeExato ? (
+        <Text style={[styles.aviso, { color: tema.textoSecundario }]}>
+          Alarme exato desativado no sistema — os toques podem atrasar alguns minutos.
+        </Text>
+      ) : null}
+
+      {erro ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          accessibilityRole="alert"
+          style={[styles.erro, { color: tema.perigoTexto }]}
+        >
+          {erro}
+        </Text>
+      ) : null}
 
       <FlatList
         data={alarmes}
@@ -135,26 +201,42 @@ export function TelaAlarmes({
             totalQuestoes === 0
               ? 'Sem desafios'
               : `${totalQuestoes} ${totalQuestoes === 1 ? 'desafio' : 'desafios'}`;
+          const resumoDias = formatarDiasResumo(item.dias_semana);
+          const estado = item.ativo ? 'ligado' : 'desligado';
 
           return (
             <View
               style={[
                 styles.linha,
+                empilhado && styles.linhaEmpilhada,
                 {
                   backgroundColor: tema.superficie,
                   borderTopWidth: index === 0 ? 1 : 0,
                   borderBottomWidth: 1,
                   borderColor: tema.borda,
-                  opacity: item.ativo ? 1 : 0.48,
                 },
               ]}
             >
               <Pressable
                 onPress={() => setEditando(item)}
+                // Agrupa os três textos num foco só: sem isso o leitor de tela
+                // faz três paradas por linha e nenhuma anuncia que é tocável.
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel={`${item.horario}, ${item.rotulo}, ${resumoDias}, ${textoDesafios}, ${estado}`}
+                accessibilityState={{ selected: item.ativo }}
+                accessibilityHint="Abre o editor deste despertador"
                 style={styles.linhaConteudo}
               >
                 <View style={styles.topoLinha}>
-                  <Text style={[styles.horario, { color: tema.texto }]}>
+                  <Text
+                    // Desligado muda a COR, não a opacidade da linha: opacidade
+                    // derruba o metadado de 13 pt para ~2:1, ilegível.
+                    style={[
+                      styles.horario,
+                      { color: item.ativo ? tema.texto : tema.textoSecundario },
+                    ]}
+                  >
                     {item.horario}
                   </Text>
                   <Text
@@ -169,27 +251,33 @@ export function TelaAlarmes({
                   style={[styles.meta, { color: tema.textoSecundario }]}
                   numberOfLines={1}
                 >
-                  {formatarDiasResumo(item.dias_semana)} · {textoDesafios}
+                  {resumoDias} · {textoDesafios}
                   {item.limite_sonecas > 0 ? ` · Soneca ${item.soneca_minutos}m` : ''}
                 </Text>
               </Pressable>
 
-              <View style={styles.controles}>
+              <View style={[styles.controles, empilhado && styles.controlesEmpilhados]}>
                 <Pressable
                   onPress={() => aoTestarAlarme(item)}
-                  hitSlop={8}
-                  accessibilityLabel="Testar despertador"
-                  style={[
+                  accessibilityRole="button"
+                  accessibilityLabel={`Testar despertador das ${item.horario}`}
+                  accessibilityHint="Abre a tela de teste do alarme"
+                  style={({ pressed }) => [
                     styles.botaoTestar,
-                    { backgroundColor: tema.superficieSecundaria },
+                    {
+                      backgroundColor: tema.superficieSecundaria,
+                      opacity: pressed ? 0.75 : 1,
+                    },
                   ]}
                 >
-                  <Ionicons name="play" size={14} color={tema.textoSecundario} />
+                  <Ionicons name="play" size={14} color={tema.iconeDiscreto} />
                 </Pressable>
 
                 <Switch
                   value={item.ativo}
                   onValueChange={() => alternarAtivo(item)}
+                  accessibilityLabel={`Alarme das ${item.horario}`}
+                  accessibilityState={{ checked: item.ativo }}
                   trackColor={{ false: tema.switchDesligado, true: tema.acento }}
                   thumbColor="#FFFFFF"
                 />
@@ -252,6 +340,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingBottom: 10,
   },
+  aviso: {
+    fontSize: 12,
+    paddingHorizontal: 20,
+    paddingBottom: 10,
+  },
   lista: { paddingBottom: 32 },
   listaVazia: { flexGrow: 1, justifyContent: 'center' },
   linha: {
@@ -261,6 +354,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 16,
     gap: 12,
+  },
+  linhaEmpilhada: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
   },
   linhaConteudo: { flex: 1 },
   topoLinha: {
@@ -281,10 +378,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
+  controlesEmpilhados: {
+    justifyContent: 'flex-start',
+  },
   botaoTestar: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    // Alvo de 48 com a pílula visual de 32 centrada dentro: no RN o `hitSlop`
+    // nunca ultrapassa o View pai, então o aumento tem de estar na geometria.
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },

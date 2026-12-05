@@ -14,6 +14,7 @@ import {
 import { Botao } from '../componentes/Botao';
 import { gerarQuestao, Questao } from '../desafios/gerador';
 import { agendarSonecaLocal } from '../servicos/agendaLocal';
+import { lerSonecasUsadas, registrarSonecaUsada } from '../servicos/armazenamento';
 import { resolverFonteAudio } from '../servicos/sons';
 import { useTema } from '../tema';
 import { Alarme, DesafioConfig } from '../tipos';
@@ -41,11 +42,34 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
     fila.length > 0 ? gerarQuestao(fila[0]) : null,
   );
   const [respostaTexto, setRespostaTexto] = useState('');
-  const [sonecasRestantes, setSonecasRestantes] = useState(alarme.limite_sonecas);
+  // `null` enquanto o valor persistido não foi lido: mostrar 0 e depois o valor
+  // real faria o botão de soneca piscar. O limite efetivo é limitado ao
+  // configurado, então um contador maior que o limite (alarme editado no meio
+  // do mês) não esconde o botão nem libera sonecas extras.
+  const [sonecasUsadas, setSonecasUsadas] = useState<number | null>(null);
   const [mensagemErro, setMensagemErro] = useState('');
   const [concluido, setConcluido] = useState(false);
 
   const player = useAudioPlayer(resolverFonteAudio(alarme.audio));
+
+  useEffect(() => {
+    let ativo = true;
+    lerSonecasUsadas(alarme.id)
+      .then((usadas) => {
+        if (ativo) setSonecasUsadas(usadas);
+      })
+      .catch(() => {
+        if (ativo) setSonecasUsadas(0);
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [alarme.id]);
+
+  const sonecasRestantes =
+    sonecasUsadas === null
+      ? alarme.limite_sonecas
+      : Math.max(0, alarme.limite_sonecas - sonecasUsadas);
 
   useEffect(() => {
     let montado = true;
@@ -120,7 +144,9 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
     if (sonecasRestantes <= 0) return;
     player.pause();
     await agendarSonecaLocal(alarme, alarme.soneca_minutos);
-    setSonecasRestantes((prev) => prev - 1);
+    // Persistido: a tela desmonta logo depois e o contador precisa sobreviver,
+    // senão cada reabertura devolve o limite cheio (sonecas infinitas).
+    await registrarSonecaUsada(alarme.id);
     aoConcluir();
   }
 
@@ -130,7 +156,9 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
         <View style={[styles.circuloOk, { borderColor: tema.borda }]}>
           <Ionicons name="checkmark" size={28} color={tema.sucesso} />
         </View>
-        <Text style={[styles.tituloOk, { color: tema.texto }]}>Alarme desligado</Text>
+        <Text accessibilityRole="header" style={[styles.tituloOk, { color: tema.texto }]}>
+          Alarme desligado
+        </Text>
         <Text style={[styles.subOk, { color: tema.textoSecundario }]}>
           {fila.length > 0
             ? `Todos os ${fila.length} desafios concluídos.`
@@ -147,7 +175,7 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
     return (
       <View style={[styles.tela, { backgroundColor: tema.fundo }]}>
         <View style={styles.topoSemDesafio}>
-          <Text style={[styles.tagTocando, { color: tema.acento }]}>TOCANDO</Text>
+          <Text style={[styles.tagTocando, { color: tema.acentoTextoPlano }]}>TOCANDO</Text>
           <Text style={[styles.horarioGrande, { color: tema.texto }]}>
             {alarme.horario}
           </Text>
@@ -183,14 +211,19 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
             {alarme.rotulo}
           </Text>
         </View>
-        <Text style={[styles.progresso, { color: tema.textoSecundario }]}>
+        <Text
+          accessibilityLabel={`Desafio ${indice + 1} de ${fila.length}`}
+          style={[styles.progresso, { color: tema.textoSecundario }]}
+        >
           {indice + 1} / {fila.length}
         </Text>
       </View>
 
       {/* Questão */}
       <View style={styles.miolo}>
-        <Text style={[styles.categoriaTag, { color: tema.acento }]}>{questao.titulo}</Text>
+        <Text style={[styles.categoriaTag, { color: tema.acentoTextoPlano }]}>
+          {questao.titulo}
+        </Text>
         <Text style={[styles.subQuestao, { color: tema.textoSecundario }]}>
           {questao.subtitulo}
         </Text>
@@ -198,7 +231,7 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
         <View
           style={[
             styles.caixaEquacao,
-            { backgroundColor: tema.superficie, borderColor: tema.borda },
+            { backgroundColor: tema.superficie, borderColor: tema.bordaControle },
           ]}
         >
           <Text style={[styles.equacao, { color: tema.texto }]}>
@@ -208,14 +241,26 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
 
         <TextInput
           value={respostaTexto}
-          onChangeText={setRespostaTexto}
+          onChangeText={(texto) => {
+            // O teclado `default` do Android (necessário para o sinal de menos)
+            // aceita qualquer caractere: filtra aqui para a resposta continuar
+            // sendo um número — dígitos, um separador decimal e um sinal.
+            const apenasNumero = texto.replace(/[^0-9,.\-]/g, '');
+            setRespostaTexto(apenasNumero);
+          }}
           placeholder="Resposta"
-          placeholderTextColor={tema.textoSuave}
+          placeholderTextColor={tema.textoSecundario}
+          accessibilityLabel="Resposta do desafio"
           keyboardType={
             questao.aceitaNegativo
               ? Platform.OS === 'ios'
                 ? 'numbers-and-punctuation'
-                : 'numeric'
+                : // `numeric` no Android não oferece tecla de menos no teclado
+                  // virtual (TYPE_CLASS_NUMBER | SIGNED não põe o sinal), o que
+                  // tornava toda resposta negativa indigitável. Em Android o
+                  // teclado alfabético é o único que expõe o "-": o filtro de
+                  // caracteres abaixo mantém a entrada numérica.
+                  'default'
               : 'number-pad'
           }
           onSubmitEditing={verificarResposta}
@@ -224,14 +269,20 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
             styles.inputResposta,
             {
               backgroundColor: tema.superficie,
-              borderColor: tema.borda,
+              borderColor: tema.bordaControle,
               color: tema.texto,
             },
           ]}
         />
 
         {mensagemErro ? (
-          <Text style={[styles.erro, { color: tema.perigo }]}>{mensagemErro}</Text>
+          <Text
+            accessibilityLiveRegion="polite"
+            accessibilityRole="alert"
+            style={[styles.erro, { color: tema.perigoTexto }]}
+          >
+            {mensagemErro}
+          </Text>
         ) : null}
 
         <Botao rotulo="Responder" aoTocar={verificarResposta} />
@@ -253,8 +304,15 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
           </Text>
         )}
 
-        <Pressable onPress={() => { player.pause(); aoConcluir(); }} style={styles.sairSim}>
-          <Text style={[styles.sairSimTexto, { color: tema.textoSuave }]}>
+        <Pressable
+          onPress={() => {
+            player.pause();
+            aoConcluir();
+          }}
+          accessibilityRole="button"
+          style={styles.sairSim}
+        >
+          <Text style={[styles.sairSimTexto, { color: tema.textoSecundario }]}>
             Cancelar teste
           </Text>
         </Pressable>
@@ -336,6 +394,7 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
+    textAlign: 'center',
   },
   inputResposta: {
     borderWidth: 1,
@@ -345,6 +404,7 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontVariant: ['tabular-nums'],
     textAlign: 'center',
+    minHeight: 48,
   },
   erro: { fontSize: 13, textAlign: 'center' },
   rodape: {
@@ -356,6 +416,11 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingVertical: 6,
   },
-  sairSim: { alignItems: 'center', paddingVertical: 4 },
-  sairSimTexto: { fontSize: 12 },
+  sairSim: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 48,
+    paddingHorizontal: 16,
+  },
+  sairSimTexto: { fontSize: 13 },
 });
