@@ -109,8 +109,8 @@ const TEMA_CLARO: Tema = {
   bordaControle: '#82827A',
 
   texto: '#111113',
-  textoSecundario: '#6B6B72',
-  textoSuave: '#6B6B72',
+  textoSecundario: '#63636C',
+  textoSuave: '#63636C',
   iconeDiscreto: '#70707A',
 
   acento: '#E54D17',
