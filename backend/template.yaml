@@ -42,7 +42,10 @@ Resources:
   DespertaApiFunction:
     Type: AWS::Serverless::Function
     Metadata:
-      BuildMethod: go1.x
+      # makefile (e nao go1.x): o builder Go do SAM procurava `bootstrap` na
+      # raiz do CodeUri e falhava (o entrypoint real e ./cmd/api). O alvo
+      # build-DespertaApiFunction do Makefile gera o binario em ARTIFACTS_DIR.
+      BuildMethod: makefile
     Properties:
       FunctionName: !Sub '${AWS::StackName}-api'
       CodeUri: .
