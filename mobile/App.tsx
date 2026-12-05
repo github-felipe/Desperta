@@ -3,7 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { buscarPerfil } from './src/api/auth';
+import { buscarPerfil, entrar } from './src/api/auth';
 import {
   apagarSessao,
   lerCacheAlarmes,
@@ -18,7 +18,7 @@ import { TelaLogin } from './src/telas/TelaLogin';
 import { Alarme, Sessao } from './src/tipos';
 
 export default function App() {
-  const tema = useTema();
+  const tema = useTema();3
   const [sessao, setSessao] = useState<Sessao | null>(null);
   const [verificando, setVerificando] = useState(true);
   const [alarmeTocando, setAlarmeTocando] = useState<Alarme | null>(null);
@@ -29,18 +29,20 @@ export default function App() {
       if (salva) {
         try {
           const anterior = JSON.parse(salva) as Sessao;
-          if (tokenExpirado(anterior.token)) {
-            await apagarSessao();
-          } else {
+          if (!tokenExpirado(anterior.token)) {
             const usuarioAtual = await buscarPerfil(anterior).catch(
               () => anterior.usuario,
             );
             setSessao({ token: anterior.token, usuario: usuarioAtual });
+            setVerificando(false);
+            return;
           }
+          await apagarSessao();
         } catch {
           await apagarSessao();
         }
       }
+
       setVerificando(false);
     }
     restaurar();
@@ -89,7 +91,7 @@ export default function App() {
             alarme={alarmeTocando}
             aoConcluir={() => setAlarmeTocando(null)}
           />
-        ) : !sessao ? (
+        ) : !sessao ? ( 
           <TelaLogin aoEntrar={entrou} />
         ) : (
           <TelaAlarmes

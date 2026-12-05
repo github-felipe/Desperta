@@ -16,6 +16,9 @@ function inteiroAleatorio(min: number, max: number): number {
 export function gerarQuestao(config: DesafioConfig): Questao {
   const { tipo, dificuldade, opcoes } = config;
 
+
+
+
   if (tipo === 'aritmetica') {
     const incluirSub = opcoes?.incluir_subtracao ?? true;
 
