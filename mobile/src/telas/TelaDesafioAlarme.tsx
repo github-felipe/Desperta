@@ -333,7 +333,7 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
             }
             returnKeyType="done"
             onSubmitEditing={verificarResposta}
-            autoFocus={!questao.aceitaNegativo}
+            autoFocus
             style={[
               styles.inputResposta,
               {
