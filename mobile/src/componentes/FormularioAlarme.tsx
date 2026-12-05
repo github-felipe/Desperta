@@ -632,16 +632,17 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   horarioDica: { fontSize: 12, marginTop: 4 },
+  // 7 chips dividindo a linha: cada alvo tem flex 1 com altura 48. Em 320dp
+  // cada um fica com ~37dp de largura (>= 24 do 2.5.8) e 48 de altura.
   diasLinha: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     width: '100%',
-    maxWidth: 300,
+    gap: 4,
     marginTop: 18,
   },
   // Alvo 48 com o círculo visual de 34 centralizado (padding interno, não hitSlop).
   diaAlvo: {
-    minWidth: ALVO,
+    flex: 1,
     minHeight: ALVO,
     alignItems: 'center',
     justifyContent: 'center',
