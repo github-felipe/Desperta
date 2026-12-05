@@ -55,15 +55,31 @@ npx expo start -c
 
 ## Deploy na AWS (100% Always Free)
 
-O template [backend/template.yaml](backend/template.yaml) provisiona exclusivamente recursos que permanecem gratuitos no plano **Always Free** da AWS (sem depender apenas do período inicial da conta):
+O template [backend/template.yaml](backend/template.yaml) provisiona exclusivamente recursos que permanecem gratuitos no plano **Always Free** da AWS (sem depender apenas do período inicial da conta).
+
+### Pré-requisitos do deploy
+
+Instale e configure **antes** de rodar os comandos abaixo — sem isso o `sam build`/`sam deploy` falha no meio:
+
+1. **AWS CLI** autenticado: `aws --version`, e uma vez `aws configure` (Access Key, Secret, região `us-east-1`).
+2. **AWS SAM CLI**: `sam --version`. Linux/macOS: `brew install aws-sam-cli` ou o instalador oficial. Windows: `winget install Amazon.SAM-CLI`.
+3. **Docker** rodando (`docker info` responde sem erro) — o build do runtime `provided.al2023` acontece em container.
+4. **Go 1.23+** (`go version`), usado pelo alvo de build do `Makefile`.
+
+### Deploy
 
 ```bash
 cd backend
+sam validate --lint     # confere o template antes de gastar tempo de build
 sam build
 sam deploy --guided
 ```
 
+O build é feito pelo `BuildMethod: makefile` do template, que chama o alvo `build-DespertaApiFunction` do [backend/Makefile](backend/Makefile) e compila `GOOS=linux GOARCH=arm64` para `bootstrap`.
+
 Ao final do deploy, o SAM exibirá `ApiUrl`. Coloque essa URL em `mobile/.env` como `EXPO_PUBLIC_API_URL`.
+
+Mais detalhes de configuração, contrato da API e deploy: [backend/README.md](backend/README.md).
 
 ### Por que cada recurso da AWS foi escolhido
 

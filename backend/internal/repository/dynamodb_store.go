@@ -317,25 +317,64 @@ func (s *DynamoDBStore) AtualizarAlarme(ctx context.Context, alarme model.Alarme
 	return nil
 }
 
+// InativarAlarme marca o alarme como excluido e decrementa o contador atomico
+// do usuario na MESMA transacao.
+//
+// O decremento e o que mantem o limite utilizavel: sem ele, criar e remover 30
+// vezes deixava a conta bloqueada para sempre, porque o contador so crescia e a
+// remocao nao devolvia a vaga. A condicao do alarme garante que so decrementa
+// uma vez mesmo com DELETEs concorrentes.
 func (s *DynamoDBStore) InativarAlarme(ctx context.Context, usuarioID, alarmeID, atualizadoEm string) error {
-	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: aws.String(s.table),
-		Key: map[string]types.AttributeValue{
-			"PK": &types.AttributeValueMemberS{Value: "USER#" + usuarioID},
-			"SK": &types.AttributeValueMemberS{Value: "ALARM#" + alarmeID},
-		},
-		ConditionExpression: aws.String("attribute_exists(PK) AND excluido = :falso"),
-		UpdateExpression:    aws.String("SET excluido = :verdadeiro, ativo = :falso, atualizado_em = :agora"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":falso":      &types.AttributeValueMemberBOOL{Value: false},
-			":verdadeiro": &types.AttributeValueMemberBOOL{Value: true},
-			":agora":      &types.AttributeValueMemberS{Value: atualizadoEm},
+	_, err := s.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{
+				Update: &types.Update{
+					TableName: aws.String(s.table),
+					Key: map[string]types.AttributeValue{
+						"PK": &types.AttributeValueMemberS{Value: "USER#" + usuarioID},
+						"SK": &types.AttributeValueMemberS{Value: "ALARM#" + alarmeID},
+					},
+					ConditionExpression: aws.String("attribute_exists(PK) AND excluido = :falso"),
+					UpdateExpression:    aws.String("SET excluido = :verdadeiro, ativo = :falso, atualizado_em = :agora"),
+					ExpressionAttributeValues: map[string]types.AttributeValue{
+						":falso":      &types.AttributeValueMemberBOOL{Value: false},
+						":verdadeiro": &types.AttributeValueMemberBOOL{Value: true},
+						":agora":      &types.AttributeValueMemberS{Value: atualizadoEm},
+					},
+				},
+			},
+			{
+				// Decrementa so se o contador existir e estiver acima de zero:
+				// evita numero negativo em contas sem backfill.
+				Update: &types.Update{
+					TableName: aws.String(s.table),
+					Key: map[string]types.AttributeValue{
+						"PK": &types.AttributeValueMemberS{Value: "USER#" + usuarioID},
+						"SK": &types.AttributeValueMemberS{Value: "META"},
+					},
+					UpdateExpression:    aws.String("ADD total_alarmes :menos_um"),
+					ConditionExpression: aws.String("attribute_exists(total_alarmes) AND total_alarmes > :zero"),
+					ExpressionAttributeValues: map[string]types.AttributeValue{
+						":menos_um": &types.AttributeValueMemberN{Value: "-1"},
+						":zero":     &types.AttributeValueMemberN{Value: "0"},
+					},
+				},
+			},
 		},
 	})
 	if err != nil {
-		var condErr *types.ConditionalCheckFailedException
-		if errors.As(err, &condErr) {
-			return ErrNaoEncontrado
+		var canceled *types.TransactionCanceledException
+		if errors.As(err, &canceled) {
+			motivos := canceled.CancellationReasons
+			// [0] = alarme inexistente/ja excluido -> 404. Se so o contador
+			// recusou ([1]), o alarme mudou de estado mesmo assim: nao e erro
+			// do cliente, a exclusao continua valendo.
+			if len(motivos) > 0 && motivos[0].Code != nil && *motivos[0].Code == "ConditionalCheckFailed" {
+				return ErrNaoEncontrado
+			}
+			if len(motivos) > 1 && motivos[1].Code != nil && *motivos[1].Code == "ConditionalCheckFailed" {
+				return nil
+			}
 		}
 		return err
 	}

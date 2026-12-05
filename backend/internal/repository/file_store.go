@@ -91,7 +91,15 @@ func (s *FileStore) CriarUsuario(_ context.Context, u model.Usuario) error {
 	u.Email = chaveEmail
 	s.usuarios[u.ID] = u
 	s.porEmail[chaveEmail] = u.ID
-	return s.salvarLocked()
+	if err := s.salvarLocked(); err != nil {
+		// Reverte a mutacao em memoria: sem o rollback o registro existia na
+		// memoria mas nao no disco, e a segunda tentativa do usuario batia em
+		// 409 para sempre — um usuario fantasma que nunca consegue logar.
+		delete(s.usuarios, u.ID)
+		delete(s.porEmail, chaveEmail)
+		return err
+	}
+	return nil
 }
 
 func (s *FileStore) BuscarUsuarioPorEmail(_ context.Context, email string) (model.Usuario, error) {
@@ -168,34 +176,49 @@ func (s *FileStore) CriarAlarmeComLimite(_ context.Context, alarme model.Alarme,
 	}
 
 	s.alarmes[alarme.ID] = clonarAlarme(alarme)
-	return s.salvarLocked()
+	if err := s.salvarLocked(); err != nil {
+		// Mesmo motivo do CriarUsuario: sem rollback o alarme aparecia na
+		// listagem depois de um 500, e o usuario nao conseguia recriar.
+		delete(s.alarmes, alarme.ID)
+		return err
+	}
+	return nil
 }
 
 func (s *FileStore) AtualizarAlarme(_ context.Context, alarme model.Alarme) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	atual, ok := s.alarmes[alarme.ID]
-	if !ok || atual.UsuarioID != alarme.UsuarioID || atual.Excluido {
+	anterior, ok := s.alarmes[alarme.ID]
+	if !ok || anterior.UsuarioID != alarme.UsuarioID || anterior.Excluido {
 		return ErrNaoEncontrado
 	}
 	s.alarmes[alarme.ID] = clonarAlarme(alarme)
-	return s.salvarLocked()
+	if err := s.salvarLocked(); err != nil {
+		s.alarmes[alarme.ID] = anterior
+		return err
+	}
+	return nil
 }
 
 func (s *FileStore) InativarAlarme(_ context.Context, usuarioID, alarmeID, atualizadoEm string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	atual, ok := s.alarmes[alarmeID]
-	if !ok || atual.UsuarioID != usuarioID || atual.Excluido {
+	anterior, ok := s.alarmes[alarmeID]
+	if !ok || anterior.UsuarioID != usuarioID || anterior.Excluido {
 		return ErrNaoEncontrado
 	}
+	atual := anterior
 	atual.Excluido = true
 	atual.Ativo = false
 	atual.AtualizadoEm = atualizadoEm
 	s.alarmes[alarmeID] = atual
-	return s.salvarLocked()
+	if err := s.salvarLocked(); err != nil {
+		s.alarmes[alarmeID] = anterior
+		return err
+	}
+	return nil
 }
 
 func clonarAlarme(a model.Alarme) model.Alarme {

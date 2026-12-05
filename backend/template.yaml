@@ -42,7 +42,16 @@ Resources:
   DespertaApiFunction:
     Type: AWS::Serverless::Function
     Metadata:
-      BuildMethod: go1.x
+      # BuildMethod: makefile delega ao alvo build-DespertaApiFunction no
+      # Makefile. NAO troque por `go1.x`: aquele builder procura um binario
+      # `bootstrap` na raiz do CodeUri, e o entrypoint real esta em ./cmd/api,
+      # entao `sam build` falha com "stat .../backend/bootstrap: directory not
+      # found". O `makefile` tambem fixa GOOS/GOARCH, que e o que garante o
+      # binario Linux/arm64 exigido pelo runtime provided.al2023.
+      BuildMethod: makefile
+      BuildProperties:
+        # Passa o ARTIFACTS_DIR resolvido pelo SAM para o alvo do Makefile.
+        ARTIFACTS_DIR: '{{.ArtifactDir}}'
     Properties:
       FunctionName: !Sub '${AWS::StackName}-api'
       CodeUri: .

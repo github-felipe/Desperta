@@ -194,16 +194,12 @@ func TestAuthEFluxoCRUDAlarmes(t *testing.T) {
 		t.Fatalf("esperava total 0 apos DELETE, veio %d", listResp.Meta.Total)
 	}
 
-	// Detalhe ainda existe com excluido: true
+	// Detalhe de alarme excluido responde 404: o DELETE remove, e o mesmo GET
+	// nao pode entregar o registro que todos os outros verbos tratam como
+	// inexistente.
 	rrDet := fazerReq(t, srv, http.MethodGet, "/v1/alarmes/"+alarmeID, tokenA, nil)
-	var detResp struct {
-		Data struct {
-			Excluido bool `json:"excluido"`
-		} `json:"data"`
-	}
-	_ = json.Unmarshal(rrDet.Body.Bytes(), &detResp)
-	if !detResp.Data.Excluido {
-		t.Fatalf("esperava excluido=true no detalhe apos DELETE")
+	if rrDet.Code != http.StatusNotFound {
+		t.Fatalf("esperava 404 no detalhe apos DELETE, recebeu %d: %s", rrDet.Code, rrDet.Body.String())
 	}
 }
 

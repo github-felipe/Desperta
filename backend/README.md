@@ -1,0 +1,123 @@
+# Backend — Desperta API (Go)
+
+API HTTP em Go que serve o app Desperta. Roda localmente como servidor HTTP comum
+ou na AWS Lambda (`provided.al2023`, arm64) atrás de uma Function URL.
+
+## Rodar localmente
+
+```bash
+cd backend
+cp .env.example .env     # ajuste PORT/JWT_SECRET se quiser
+go run ./cmd/api         # ou: make run
+```
+
+Sobe em `http://localhost:8080` gravando em `data/desperta.json` (ignorado pelo Git).
+O `JWT_SECRET` do `.env.example` já tem os 32 caracteres mínimos; troque por um
+valor aleatório antes de qualquer uso real.
+
+## Testar
+
+```bash
+make test        # go test -v ./...
+go build ./...   # compila tudo
+```
+
+A suíte cobre o fluxo CRUD completo, isolamento entre contas, rate limit de login
+e regressões de contrato (limite de 30 sob concorrência, PUT parcial, `opcoes` de
+desafio, corpo grande → 413, corpo com dois objetos JSON → 400).
+
+Para testar a API de verdade pelo terminal, veja [`../curl/README.md`](../curl/README.md).
+
+## Configuração (variáveis de ambiente)
+
+| Variável | Default | Para que serve |
+| :--- | :--- | :--- |
+| `PORT` | `8080` | Porta do servidor local (ignorada na Lambda). |
+| `JWT_SECRET` | — | Chave HMAC do JWT. Obrigatória; ≥ 32 caracteres na Lambda. |
+| `JWT_TTL_HOURS` | `24` | Validade do token. |
+| `STORAGE_DRIVER` | `file` | `file` (JSON local) ou `dynamodb`. |
+| `LOCAL_DATA_FILE` | `data/desperta.json` | Arquivo do driver `file`. |
+| `DYNAMODB_TABLE` | `desperta` | Tabela do driver `dynamodb`. |
+| `CORS_ORIGIN` | `*` | Origem liberada no header CORS. |
+| `APP_ENV` | `dev` | Ambiente. |
+
+O `main` detecta a Lambda por `AWS_LAMBDA_FUNCTION_NAME` e, nesse caso, não lê `.env`.
+
+## Estrutura
+
+```text
+backend/
+├── cmd/api/main.go              # entrypoint: escolhe o driver e sobe HTTP ou Lambda
+├── internal/
+│   ├── auth/                    # bcrypt + emissão/validação de JWT
+│   ├── config/                  # leitura de env e validação de configuração
+│   ├── handler/                 # rotas HTTP, decodificação e mapeamento de erro
+│   ├── middleware/              # CORS, limite de body, JWT e rate limit de login
+│   ├── model/                   # tipos e validação de entrada
+│   ├── repository/              # Store: implementações file e DynamoDB
+│   └── server/                  # montagem do router
+├── Makefile                     # run / test / build-lambda / build-DespertaApiFunction
+└── template.yaml                # SAM: Lambda + Function URL + DynamoDB
+```
+
+## Contrato da API
+
+Rotas públicas: `GET /health`, `POST /v1/auth/register`, `POST /v1/auth/login`.
+Protegidas por `Authorization: Bearer <jwt>`: `GET /v1/me` e todo `/v1/alarmes`.
+
+- **Erros** vêm sempre como `{"error": "mensagem"}`; o status é o contrato
+  (400 validação, 401 credencial/token, 404 recurso de outra conta, 409 e-mail
+  duplicado, 413 corpo grande, 429 rate limit, 503 falha de infraestrutura).
+- **`PUT /v1/alarmes/{id}` faz merge:** campo omitido preserva o valor gravado.
+  Enviar `null` explícito não é suportado — omita o campo para preservar.
+- **Limite de 30 alarmes por conta**, contando apenas os não excluídos. A
+  checagem e a gravação acontecem na mesma operação do store, então criação
+  concorrente não fura o limite.
+- **Exclusão é lógica no armazenamento, mas invisível pela API:** `DELETE` marca
+  `excluido=true` e devolve 200; depois disso, `GET`, `PUT` e `DELETE` do mesmo
+  id respondem **404** — o mesmo que um id inexistente. Não há rota pública que
+  devolva alarme excluído; auditoria de exclusão exigiria rota administrativa
+  própria.
+
+## Deploy (AWS SAM)
+
+Pré-requisitos: SAM CLI, AWS CLI autenticado (`aws configure`) e Docker rodando
+(o `sam build` usa container para o runtime `provided.al2023`).
+
+```bash
+cd backend
+sam validate --lint
+sam build
+sam deploy --guided
+```
+
+O `BuildMethod: makefile` do `template.yaml` chama o alvo
+`build-DespertaApiFunction` do `Makefile`, que compila
+`GOOS=linux GOARCH=arm64` para `$ARTIFACTS_DIR/bootstrap`.
+
+> **Não troque por `BuildMethod: go1.x`.** Aquele builder procura um binário
+> `bootstrap` na raiz do `CodeUri`, e o entrypoint está em `./cmd/api` — o
+> `sam build` falha com `stat .../backend/bootstrap: directory not found`.
+
+Ao final, o SAM imprime `ApiUrl`; use em `mobile/.env` como `EXPO_PUBLIC_API_URL`.
+
+## Limite de 30 alarmes no DynamoDB — backfill necessário
+
+O limite é garantido por um contador atômico no item `USER#<id>` / `META`
+(atributo `total_alarmes`), incrementado na mesma transação que grava o alarme.
+
+Contas criadas **antes** desse contador existir não têm o atributo, e a condição
+`attribute_not_exists(total_alarmes) OR total_alarmes < :limite` as libera para
+não bloqueá-las. Em um ambiente que já tinha dados, rode uma vez:
+
+```bash
+# por usuário: total_alarmes = número de alarmes não excluídos
+aws dynamodb update-item \
+  --table-name <stack>-dados \
+  --key '{"PK":{"S":"USER#<id>"},"SK":{"S":"META"}}' \
+  --update-expression 'SET total_alarmes = :n' \
+  --expression-attribute-values '{":n":{"N":"<contagem>"}}'
+```
+
+Sem o backfill, essas contas continuam sujeitas ao overrun do limite — a
+correção vale integralmente apenas para contas novas.

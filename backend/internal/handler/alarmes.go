@@ -43,7 +43,13 @@ func (h *AlarmeHandler) Listar(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Buscar retorna o detalhe de um despertador do usuario (inclusive inativo para auditoria).
+// Buscar retorna o detalhe de um despertador ativo do usuario.
+//
+// Alarme excluido responde 404, igual a Editar/Excluir: o DELETE promete
+// remocao e devolver o registro em seguida contradiz o contrato — o mesmo GET
+// entregava um recurso que todos os outros verbos tratam como inexistente.
+// Auditoria de exclusao nao pertence a rota do usuario; se for necessaria,
+// precisa de rota administrativa propria.
 func (h *AlarmeHandler) Buscar(w http.ResponseWriter, r *http.Request) {
 	claims, ok := middleware.ClaimsDoContexto(r.Context())
 	if !ok {
@@ -61,6 +67,10 @@ func (h *AlarmeHandler) Buscar(w http.ResponseWriter, r *http.Request) {
 		escreverErro(w, http.StatusInternalServerError, "Erro ao buscar despertador.")
 		return
 	}
+	if alarme.Excluido {
+		escreverErro(w, http.StatusNotFound, "Despertador nao encontrado.")
+		return
+	}
 
 	escreverJSON(w, http.StatusOK, map[string]any{"data": alarme})
 }
@@ -75,48 +85,36 @@ func (h *AlarmeHandler) Criar(w http.ResponseWriter, r *http.Request) {
 
 	var in model.AlarmeInput
 	if err := decodificarJSON(r, &in); err != nil {
-		escreverErro(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := in.NormalizarEValidar(); err != nil {
-		escreverErro(w, http.StatusBadRequest, err.Error())
+		escreverErroDecodificacao(w, err)
 		return
 	}
 
-	existentes, err := h.store.ListarAlarmes(r.Context(), claims.Subject)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// O payload e resolvido sobre um alarme vazio com a identidade ja definida:
+	// campo ausente cai no default (rotulo "Despertador", soneca 5, audio
+	// system_default) e campo presente sobrepoe.
+	alarme, err := in.AplicarEm(model.Alarme{
+		ID:           "alm_" + uuid.NewString()[:8],
+		UsuarioID:    claims.Subject,
+		Ativo:        true, // default da criacao: ativo, salvo `ativo:false` explicito
+		Excluido:     false,
+		CriadoEm:     now,
+		AtualizadoEm: now,
+	})
 	if err != nil {
-		escreverErro(w, http.StatusInternalServerError, "Erro ao verificar limite de despertadores.")
-		return
-	}
-	if len(existentes) >= limiteAlarmesPorUsuario {
-		escreverErro(w, http.StatusBadRequest, "Limite maximo de 30 despertadores por conta atingido.")
+		escreverErro(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	ativo := true
-	if in.Ativo != nil {
-		ativo = *in.Ativo
-	}
-	agora := time.Now().UTC().Format(time.RFC3339)
-
-	alarme := model.Alarme{
-		ID:            "alm_" + uuid.NewString()[:8],
-		UsuarioID:     claims.Subject,
-		Rotulo:        in.Rotulo,
-		Horario:       in.Horario,
-		DiasSemana:    in.DiasSemana,
-		Ativo:         ativo,
-		Excluido:      false,
-		SonecaMinutos: in.SonecaMinutos,
-		LimiteSonecas: in.LimiteSonecas,
-		Audio:         in.Audio,
-		AudioNome:     in.AudioNome,
-		Desafios:      in.Desafios,
-		CriadoEm:      agora,
-		AtualizadoEm:  agora,
-	}
-
-	if err := h.store.CriarAlarme(r.Context(), alarme); err != nil {
+	// Limite conferido e gravado na mesma operacao do store (CriarAlarmeComLimite):
+	// contar aqui antes de criar era o TOCTOU do bug 01 — duas requisicoes
+	// concorrentes liam 29 e ambas gravavam.
+	if err := h.store.CriarAlarmeComLimite(r.Context(), alarme, limiteAlarmesPorUsuario); err != nil {
+		if errors.Is(err, repository.ErrLimiteAtingido) {
+			escreverErro(w, http.StatusBadRequest, "Limite maximo de 30 despertadores por conta atingido.")
+			return
+		}
 		escreverErro(w, http.StatusInternalServerError, "Erro ao criar despertador.")
 		return
 	}
@@ -148,35 +146,19 @@ func (h *AlarmeHandler) Editar(w http.ResponseWriter, r *http.Request) {
 
 	var in model.AlarmeInput
 	if err := decodificarJSON(r, &in); err != nil {
-		escreverErro(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := in.NormalizarEValidar(); err != nil {
-		escreverErro(w, http.StatusBadRequest, err.Error())
+		escreverErroDecodificacao(w, err)
 		return
 	}
 
-	ativo := atual.Ativo
-	if in.Ativo != nil {
-		ativo = *in.Ativo
+	// Merge sobre o registro atual: campo omitido preserva o valor gravado.
+	// Antes o handler reconstruia o alarme do zero e o PUT parcial apagava
+	// dias_semana, soneca_minutos, limite_sonecas, audio e desafios.
+	atualizado, err := in.AplicarEm(atual)
+	if err != nil {
+		escreverErro(w, http.StatusBadRequest, err.Error())
+		return
 	}
-
-	atualizado := model.Alarme{
-		ID:            atual.ID,
-		UsuarioID:     atual.UsuarioID,
-		Rotulo:        in.Rotulo,
-		Horario:       in.Horario,
-		DiasSemana:    in.DiasSemana,
-		Ativo:         ativo,
-		Excluido:      false,
-		SonecaMinutos: in.SonecaMinutos,
-		LimiteSonecas: in.LimiteSonecas,
-		Audio:         in.Audio,
-		AudioNome:     in.AudioNome,
-		Desafios:      in.Desafios,
-		CriadoEm:      atual.CriadoEm,
-		AtualizadoEm:  time.Now().UTC().Format(time.RFC3339),
-	}
+	atualizado.AtualizadoEm = time.Now().UTC().Format(time.RFC3339)
 
 	if err := h.store.AtualizarAlarme(r.Context(), atualizado); err != nil {
 		if errors.Is(err, repository.ErrNaoEncontrado) {

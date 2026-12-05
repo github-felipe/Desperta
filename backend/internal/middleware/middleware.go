@@ -85,10 +85,11 @@ type tentativa struct {
 
 // LoginRateLimiter bloqueia temporariamente apos excesso de senhas erradas.
 type LoginRateLimiter struct {
-	mu       sync.Mutex
-	maxFails int
-	janela   time.Duration
-	entradas map[string]tentativa
+	mu            sync.Mutex
+	maxFails      int
+	janela        time.Duration
+	entradas      map[string]tentativa
+	ultimaLimpeza time.Time
 }
 
 // NovoLoginRateLimiter cria um limitador (ex: 5 falhas em 15 minutos).
@@ -106,6 +107,12 @@ func (l *LoginRateLimiter) Permitido(chave string) (bool, time.Duration) {
 	defer l.mu.Unlock()
 
 	agora := time.Now()
+	// Limpeza oportunista: no maximo uma varredura por janela, para o mapa nao
+	// crescer sem limite em processos de vida longa (dev e Lambda quente).
+	if agora.Sub(l.ultimaLimpeza) > l.janela {
+		l.limparExpiradas(agora)
+	}
+
 	t, ok := l.entradas[chave]
 	if !ok {
 		return true, 0
@@ -148,13 +155,39 @@ func (l *LoginRateLimiter) Limpar(chave string) {
 	delete(l.entradas, chave)
 }
 
+// limparExpiradas descarta entradas que ja nao bloqueiam ninguem. Chamada no
+// maximo a cada `janela`: sem isso o mapa so crescia — cada e-mail consultado
+// deixava uma entrada permanente, e um atacante que varre enderecos inflava a
+// memoria da Lambda sem limite.
+//
+// O chamador ja precisa segurar l.mu.
+func (l *LoginRateLimiter) limparExpiradas(agora time.Time) {
+	for chave, t := range l.entradas {
+		bloqueioVencido := t.bloqueadoAte.IsZero() || agora.After(t.bloqueadoAte)
+		if bloqueioVencido && agora.Sub(t.ultimaTentava) > l.janela {
+			delete(l.entradas, chave)
+		}
+	}
+	l.ultimaLimpeza = agora
+}
+
 // ChaveLogin monta um identificador combinando IP e email normalizado.
+//
+// O e-mail entra na chave para que um atacante num IP compartilhado (NAT,
+// escola, operadora) nao derrube o dono legitimo da conta: sem ele, 5 chutes
+// errados contra um e-mail bloqueavam aquele IP para TODOS os e-mails.
 func ChaveLogin(r *http.Request, email string) string {
 	host := r.RemoteAddr
 	if ip, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		host = ip
 	}
 	return host + "|" + strings.ToLower(strings.TrimSpace(email))
+}
+
+// ChaveLoginPorEmail agrupa so por e-mail, sem IP: e o que protege a conta
+// quando o ataque vem de muitos IPs (o limite por IP nao ve o padrao).
+func ChaveLoginPorEmail(email string) string {
+	return "email|" + strings.ToLower(strings.TrimSpace(email))
 }
 
 // ResponderRateLimit envia 429 com cabecalho Retry-After em segundos.

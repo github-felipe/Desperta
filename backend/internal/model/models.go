@@ -12,6 +12,14 @@ import (
 var (
 	regexHorario = regexp.MustCompile(`^([01]\d|2[0-3]):([0-5]\d)$`)
 
+	// regexEmailASCII exige e-mail sem caracteres nao-ASCII. mail.ParseAddress
+	// aceita unicode ("jose@exemplo.com" com acento), mas a conta e indexada
+	// pelo e-mail normalizado e outros fluxos (reset de senha, integracoes)
+	// divergem em IDN — rejeitar aqui evita cadastro que funciona num caminho
+	// e falha em outro. Dominio IDN em punycode e ASCII, entao a regra so
+	// atinge o que de fato diverge.
+	regexEmailASCII = regexp.MustCompile(`^[\x00-\x7F]+$`)
+
 	diasValidos = map[string]bool{
 		"dom": true, "seg": true, "ter": true, "qua": true,
 		"qui": true, "sex": true, "sab": true,
@@ -37,7 +45,7 @@ var (
 
 	// objetivosValidos sao os valores aceitos em opcoes.objetivo (equacao_2_grau).
 	objetivosValidos = map[string]bool{
-		"maior_raiz": true,
+		"maior_raiz":  true,
 		"soma_raizes": true,
 	}
 )
@@ -80,6 +88,15 @@ func validarOpcoes(tipo string, opcoes map[string]any) error {
 	return nil
 }
 
+// ValidarEmailAceito rejeita e-mail fora da politica ASCII. Deve ser chamado
+// sobre o endereco ja normalizado (TrimSpace + ToLower + addr.Address).
+func ValidarEmailAceito(email string) error {
+	if !regexEmailASCII.MatchString(email) {
+		return fmt.Errorf("e-mail deve conter apenas caracteres ASCII (sem acentos)")
+	}
+	return nil
+}
+
 // Usuario representa uma conta autenticavel do Desperta.
 type Usuario struct {
 	ID        string `json:"id" dynamodbav:"id"`
@@ -118,20 +135,72 @@ type Alarme struct {
 }
 
 // AlarmeInput representa o payload recebido no POST e PUT /v1/alarmes.
+//
+// Todos os campos sao ponteiros de proposito: o mesmo tipo serve a criacao
+// (todos ausentes = defaults) e a edicao (ausente = preserva o valor atual).
+// Sem ponteiros nao ha como distinguir "nao enviado" de "enviado como zero", e
+// o PUT zerava em silencio tudo o que o cliente omitia.
 type AlarmeInput struct {
-	Rotulo        string          `json:"rotulo"`
-	Horario       string          `json:"horario"`
-	DiasSemana    []string        `json:"dias_semana"`
-	Ativo         *bool           `json:"ativo"`
-	SonecaMinutos int             `json:"soneca_minutos"`
-	LimiteSonecas int             `json:"limite_sonecas"`
-	Audio         string          `json:"audio"`
-	AudioNome     string          `json:"audio_nome,omitempty"`
-	Desafios      []DesafioConfig `json:"desafios"`
+	Rotulo        *string          `json:"rotulo"`
+	Horario       *string          `json:"horario"`
+	DiasSemana    *[]string        `json:"dias_semana"`
+	Ativo         *bool            `json:"ativo"`
+	SonecaMinutos *int             `json:"soneca_minutos"`
+	LimiteSonecas *int             `json:"limite_sonecas"`
+	Audio         *string          `json:"audio"`
+	AudioNome     *string          `json:"audio_nome"`
+	Desafios      *[]DesafioConfig `json:"desafios"`
 }
 
-// NormalizarEValidar aplica defaults seguros e valida todas as regras do alarme.
-func (in *AlarmeInput) NormalizarEValidar() error {
+// AplicarEm resolve o payload sobre `base` e valida o resultado.
+//
+// `base` e o zero-value (com ID/dono ja preenchidos) na criacao e o registro
+// atual na edicao — por isso campo ausente do JSON preserva o que estava
+// gravado em vez de virar zero. Os campos de identidade (ID, UsuarioID,
+// CriadoEm) nunca vem do cliente.
+func (in *AlarmeInput) AplicarEm(base Alarme) (Alarme, error) {
+	saida := base
+
+	if in.Rotulo != nil {
+		saida.Rotulo = *in.Rotulo
+	}
+	if in.Horario != nil {
+		saida.Horario = *in.Horario
+	}
+	if in.DiasSemana != nil {
+		saida.DiasSemana = *in.DiasSemana
+	}
+	if in.Ativo != nil {
+		saida.Ativo = *in.Ativo
+	}
+	if in.SonecaMinutos != nil {
+		saida.SonecaMinutos = *in.SonecaMinutos
+	}
+	if in.LimiteSonecas != nil {
+		saida.LimiteSonecas = *in.LimiteSonecas
+	}
+	if in.Audio != nil {
+		saida.Audio = *in.Audio
+	}
+	if in.AudioNome != nil {
+		saida.AudioNome = *in.AudioNome
+	}
+	desafiosFornecidos := in.Desafios != nil
+	if desafiosFornecidos {
+		saida.Desafios = *in.Desafios
+	}
+
+	if err := validarAlarme(&saida, desafiosFornecidos); err != nil {
+		return Alarme{}, err
+	}
+	return saida, nil
+}
+
+// validarAlarme aplica defaults e valida um alarme ja resolvido. `validarDesafios`
+// fica false quando o payload nao trouxe `desafios`: nesse caso os desafios vem
+// do registro gravado, ja validados na escrita original, e revalidar rejeitaria
+// dados antigos que o contrato tenha endurecido depois.
+func validarAlarme(in *Alarme, validarDesafios bool) error {
 	in.Horario = strings.TrimSpace(in.Horario)
 	if !regexHorario.MatchString(in.Horario) {
 		return fmt.Errorf("horario deve estar no formato HH:MM (00:00 a 23:59)")
@@ -185,11 +254,15 @@ func (in *AlarmeInput) NormalizarEValidar() error {
 		return fmt.Errorf("audio_nome deve ter no maximo 120 caracteres")
 	}
 
-	if len(in.Desafios) > 10 {
-		return fmt.Errorf("limite maximo de 10 desafios por despertador")
-	}
 	if in.Desafios == nil {
 		in.Desafios = []DesafioConfig{}
+	}
+	if !validarDesafios {
+		return nil
+	}
+
+	if len(in.Desafios) > 10 {
+		return fmt.Errorf("limite maximo de 10 desafios por despertador")
 	}
 
 	for i := range in.Desafios {
