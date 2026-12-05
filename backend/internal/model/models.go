@@ -34,7 +34,51 @@ var (
 		"medio":   true,
 		"dificil": true,
 	}
+
+	// objetivosValidos sao os valores aceitos em opcoes.objetivo (equacao_2_grau).
+	objetivosValidos = map[string]bool{
+		"maior_raiz": true,
+		"soma_raizes": true,
+	}
 )
+
+// opcoesPorTipo espelha OpcoesDesafio do app: cada tipo de desafio aceita um
+// conjunto fechado de chaves. Chave desconhecida ou valor de tipo errado e 400,
+// para o contrato nao virar "mapa livre" que o gerador do app interpreta por
+// conta propria (ex.: "incluir_subtracao": "sim" e truthy no JS e inverte a
+// semantica do desafio sem nenhum erro visivel).
+var opcoesPorTipo = map[string]map[string]string{
+	"aritmetica":     {"incluir_subtracao": "bool"},
+	"equacao_1_grau": {"permitir_negativos": "bool"},
+	"equacao_2_grau": {"objetivo": "objetivo"},
+}
+
+// validarOpcoes valida o mapa de opcoes de um desafio contra o tipo declarado.
+// Opcoes nil/vazio e valido (o app aplica o default do catalogo).
+func validarOpcoes(tipo string, opcoes map[string]any) error {
+	if len(opcoes) == 0 {
+		return nil
+	}
+	permitidas := opcoesPorTipo[tipo]
+	for chave, valor := range opcoes {
+		esperado, ok := permitidas[chave]
+		if !ok {
+			return fmt.Errorf("opcao desconhecida para o desafio %s: %s", tipo, chave)
+		}
+		switch esperado {
+		case "bool":
+			if _, ok := valor.(bool); !ok {
+				return fmt.Errorf("opcao %s do desafio %s deve ser booleana", chave, tipo)
+			}
+		case "objetivo":
+			texto, ok := valor.(string)
+			if !ok || !objetivosValidos[texto] {
+				return fmt.Errorf("opcao objetivo do desafio %s deve ser maior_raiz ou soma_raizes", tipo)
+			}
+		}
+	}
+	return nil
+}
 
 // Usuario representa uma conta autenticavel do Desperta.
 type Usuario struct {
@@ -133,9 +177,12 @@ func (in *AlarmeInput) NormalizarEValidar() error {
 	if utf8.RuneCountInString(in.Audio) > 300 {
 		return fmt.Errorf("audio deve ter no maximo 300 caracteres")
 	}
+	// AudioNome valida em vez de truncar: truncar em silencio faz o cliente acreditar
+	// que gravou um nome que nao foi gravado. O app nunca gera nomes longos, entao
+	// rejeitar nao custa nada e mantem a consistencia com rotulo/audio.
 	in.AudioNome = strings.TrimSpace(in.AudioNome)
 	if utf8.RuneCountInString(in.AudioNome) > 120 {
-		in.AudioNome = string([]rune(in.AudioNome)[:120])
+		return fmt.Errorf("audio_nome deve ter no maximo 120 caracteres")
 	}
 
 	if len(in.Desafios) > 10 {
@@ -171,6 +218,10 @@ func (in *AlarmeInput) NormalizarEValidar() error {
 		ch.Dificuldade = strings.ToLower(strings.TrimSpace(ch.Dificuldade))
 		if !dificuldadesValidas[ch.Dificuldade] {
 			return fmt.Errorf("dificuldade invalida: %s", ch.Dificuldade)
+		}
+
+		if err := validarOpcoes(ch.Tipo, ch.Opcoes); err != nil {
+			return err
 		}
 	}
 

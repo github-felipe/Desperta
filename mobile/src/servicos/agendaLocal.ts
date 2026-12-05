@@ -26,6 +26,11 @@ if (Platform.OS !== 'web') {
   });
 }
 
+export interface ResultadoAgenda {
+  agendados: number;
+  falhas: number;
+}
+
 async function prepararPermissoesECanal(): Promise<boolean> {
   if (Platform.OS === 'web') {
     return false;
@@ -61,24 +66,37 @@ function proximaDataUnica(horario: string): Date {
   return alvo;
 }
 
-// Reagenda todas as notificações locais a partir dos alarmes ativos vindos da API.
-export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
+/**
+ * Reagenda todas as notificações locais a partir dos alarmes vindos da API.
+ *
+ * Regras que evitam os defeitos conhecidos:
+ * - NÃO faz `cancelAll` antes de agendar: se a chamada falhasse no meio do laço,
+ *   os alarmes restantes ficariam sem agenda e nada seria re-tentado. Agenda
+ *   primeiro e remove as antigas só depois.
+ * - Falha por alarme é re-tentada uma vez e contada no retorno, em vez de
+ *   engolida.
+ */
+export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<ResultadoAgenda> {
   if (Platform.OS === 'web') {
-    return;
+    return { agendados: 0, falhas: 0 };
   }
 
+  const ativos = alarmes.filter((a) => a.ativo && !a.excluido);
   const permitido = await prepararPermissoesECanal();
   if (!permitido) {
-    return;
+    return { agendados: 0, falhas: ativos.length };
   }
 
-  await Notifications.cancelAllScheduledNotificationsAsync();
+  const anteriores = await Notifications.getAllScheduledNotificationsAsync();
+  const idsAnteriores = anteriores
+    .filter((n) => typeof n.content.data?.alarmeId === 'string')
+    .map((n) => n.identifier);
 
-  for (const alarme of alarmes) {
-    if (!alarme.ativo || alarme.excluido) {
-      continue;
-    }
+  let agendados = 0;
+  let falhas = 0;
+  const novosIds = new Set<string>();
 
+  for (const alarme of ativos) {
     const [hStr, mStr] = alarme.horario.split(':');
     const hour = Number(hStr);
     const minute = Number(mStr);
@@ -97,59 +115,117 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
       data: { alarmeId: alarme.id },
     };
 
+    const gatilhos: Notifications.NotificationTriggerInput[] = [];
     if (alarme.dias_semana.length === 0) {
-      await Notifications.scheduleNotificationAsync({
-        content,
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: proximaDataUnica(alarme.horario),
-          channelId: CANAL_ID,
-          delivery: 'alarmClock',
-        },
+      gatilhos.push({
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: proximaDataUnica(alarme.horario),
+        channelId: CANAL_ID,
+        delivery: 'alarmClock',
       });
-      continue;
-    }
-
-    for (const dia of alarme.dias_semana) {
-      await Notifications.scheduleNotificationAsync({
-        content,
-        trigger: {
+    } else {
+      for (const dia of alarme.dias_semana) {
+        gatilhos.push({
           type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
           weekday: WEEKDAY_MAP[dia],
           hour,
           minute,
           channelId: CANAL_ID,
           delivery: 'alarmClock',
-        },
-      });
+        });
+      }
+    }
+
+    for (const gatilho of gatilhos) {
+      let id: string | null = null;
+      for (let tentativa = 0; tentativa < 2 && id === null; tentativa++) {
+        try {
+          id = await Notifications.scheduleNotificationAsync({ content, trigger: gatilho });
+        } catch {
+          id = null;
+        }
+      }
+      if (id) {
+        agendados += 1;
+        novosIds.add(id);
+      } else {
+        falhas += 1;
+      }
     }
   }
+
+  // Remove só o que ficou para trás, depois que o novo conjunto foi agendado.
+  for (const id of idsAnteriores) {
+    if (!novosIds.has(id)) {
+      try {
+        await Notifications.cancelScheduledNotificationAsync(id);
+      } catch {
+        // Notificação já disparada/removida pelo sistema: nada a fazer.
+      }
+    }
+  }
+
+  return { agendados, falhas };
 }
 
-// Agenda um novo toque após N minutos de soneca.
-export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promise<void> {
+/**
+ * Agenda um novo toque após N minutos de soneca.
+ *
+ * Usa gatilho de DATA (não TIME_INTERVAL) porque só o gatilho de data aceita
+ * `delivery: 'alarmClock'` no Android — uma soneca agendada como notificação
+ * comum pode ser adiada minutos/horas pelo Doze.
+ */
+export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promise<boolean> {
   if (Platform.OS === 'web') {
-    return;
+    return false;
   }
   const permitido = await prepararPermissoesECanal();
   if (!permitido) {
-    return;
+    return false;
   }
 
-  await Notifications.scheduleNotificationAsync({
-    content: {
-      title: `Soneca · ${alarme.rotulo}`,
-      body: 'Hora de acordar e resolver seus desafios',
-      sound: 'default',
-      priority: Notifications.AndroidNotificationPriority.MAX,
-      sticky: true,
-      autoDismiss: false,
-      data: { alarmeId: alarme.id },
-    },
-    trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-      seconds: Math.max(60, minutos * 60),
-      channelId: CANAL_ID,
-    },
-  });
+  const quando = new Date(Date.now() + Math.max(1, minutos) * 60_000);
+
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: `Soneca · ${alarme.rotulo}`,
+        body: 'Hora de acordar e resolver seus desafios',
+        sound: 'default',
+        priority: Notifications.AndroidNotificationPriority.MAX,
+        sticky: true,
+        autoDismiss: false,
+        data: { alarmeId: alarme.id },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: quando,
+        channelId: CANAL_ID,
+        delivery: 'alarmClock',
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove da central de notificações o aviso que continua fixo na tela depois de
+ * o usuário resolver o desafio (sticky + autoDismiss:false). Sem isso o alarme
+ * segue aparecendo como ativo mesmo já desligado.
+ */
+export async function limparNotificacaoApresentada(alarmeId: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    return;
+  }
+  try {
+    const apresentadas = await Notifications.getPresentedNotificationsAsync();
+    const alvos = apresentadas.filter((n) => n.request.content.data?.alarmeId === alarmeId);
+    await Promise.all(
+      alvos.map((n) => Notifications.dismissNotificationAsync(n.request.identifier)),
+    );
+  } catch {
+    // Plataforma sem suporte a listar apresentadas: nada a limpar.
+  }
 }

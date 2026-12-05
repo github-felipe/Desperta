@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -150,27 +151,41 @@ func (s *DynamoDBStore) BuscarUsuarioPorID(ctx context.Context, id string) (mode
 }
 
 func (s *DynamoDBStore) ListarAlarmes(ctx context.Context, usuarioID string) ([]model.Alarme, error) {
-	out, err := s.client.Query(ctx, &dynamodb.QueryInput{
-		TableName:              aws.String(s.table),
-		KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :prefix)"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":pk":     &types.AttributeValueMemberS{Value: "USER#" + usuarioID},
-			":prefix": &types.AttributeValueMemberS{Value: "ALARM#"},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	lista := make([]model.Alarme, 0, len(out.Items))
-	for _, raw := range out.Items {
-		var item dynamoAlarmeItem
-		if err := attributevalue.UnmarshalMap(raw, &item); err != nil {
+	// Query devolve no maximo 1 MB por pagina; sem paginar, uma conta com
+	// historico grande receberia uma lista truncada em silencio (e o total
+	// seria subcontado). Pagina ate esgotar LastEvaluatedKey.
+	var (
+		lista  []model.Alarme
+		inicio map[string]types.AttributeValue
+	)
+	for {
+		out, err := s.client.Query(ctx, &dynamodb.QueryInput{
+			TableName:              aws.String(s.table),
+			KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :prefix)"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":pk":     &types.AttributeValueMemberS{Value: "USER#" + usuarioID},
+				":prefix": &types.AttributeValueMemberS{Value: "ALARM#"},
+			},
+			ExclusiveStartKey: inicio,
+		})
+		if err != nil {
 			return nil, err
 		}
-		if !item.Excluido {
-			lista = append(lista, item.Alarme)
+
+		for _, raw := range out.Items {
+			var item dynamoAlarmeItem
+			if err := attributevalue.UnmarshalMap(raw, &item); err != nil {
+				return nil, err
+			}
+			if !item.Excluido {
+				lista = append(lista, item.Alarme)
+			}
 		}
+
+		if len(out.LastEvaluatedKey) == 0 {
+			break
+		}
+		inicio = out.LastEvaluatedKey
 	}
 
 	sort.Slice(lista, func(i, j int) bool {
@@ -204,7 +219,18 @@ func (s *DynamoDBStore) BuscarAlarme(ctx context.Context, usuarioID, alarmeID st
 	return item.Alarme, nil
 }
 
-func (s *DynamoDBStore) CriarAlarme(ctx context.Context, alarme model.Alarme) error {
+// CriarAlarmeComLimite grava o alarme e incrementa o contador atomico do usuario
+// (USER#<id> / META, atributo `total_alarmes`) na MESMA transacao, com condicao
+// de limite no incremento. Isso fecha o TOCTOU que existia quando o handler
+// listava antes de criar: duas criacoes concorrentes disputam a mesma condicao
+// e apenas uma passa quando o contador esta no limite.
+//
+// PRE-CONDICAO DE OPERACAO: contas criadas antes deste contador existir precisam
+// de backfill unico (ver backend/README.md, secao "Limite de 30 alarmes"), pois
+// a condicao `attribute_not_exists(total_alarmes)` libera contas sem contador
+// para nao bloquea-las — sem backfill, essas contas continuam sujeitas ao
+// overrun do bug 01.
+func (s *DynamoDBStore) CriarAlarmeComLimite(ctx context.Context, alarme model.Alarme, limite int) error {
 	item, err := attributevalue.MarshalMap(dynamoAlarmeItem{
 		PK:     "USER#" + alarme.UsuarioID,
 		SK:     "ALARM#" + alarme.ID,
@@ -214,12 +240,53 @@ func (s *DynamoDBStore) CriarAlarme(ctx context.Context, alarme model.Alarme) er
 		return err
 	}
 
-	_, err = s.client.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName:           aws.String(s.table),
-		Item:                item,
-		ConditionExpression: aws.String("attribute_not_exists(PK)"),
+	_, err = s.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []types.TransactWriteItem{
+			{
+				Put: &types.Put{
+					TableName:           aws.String(s.table),
+					Item:                item,
+					ConditionExpression: aws.String("attribute_not_exists(PK)"),
+				},
+			},
+			{
+				Update: &types.Update{
+					TableName: aws.String(s.table),
+					Key: map[string]types.AttributeValue{
+						"PK": &types.AttributeValueMemberS{Value: "USER#" + alarme.UsuarioID},
+						"SK": &types.AttributeValueMemberS{Value: "META"},
+					},
+					UpdateExpression:    aws.String("ADD total_alarmes :um"),
+					ConditionExpression: aws.String("attribute_not_exists(total_alarmes) OR total_alarmes < :limite"),
+					ExpressionAttributeValues: map[string]types.AttributeValue{
+						":um":     &types.AttributeValueMemberN{Value: "1"},
+						":limite": &types.AttributeValueMemberN{Value: strconv.Itoa(limite)},
+					},
+				},
+			},
+		},
 	})
-	return err
+	if err != nil {
+		var canceled *types.TransactionCanceledException
+		if errors.As(err, &canceled) {
+			// TransactItems na ordem: [0]=Put do alarme, [1]=Update do contador.
+			// Limite atingido = Put liberou (Code "None") e o contador recusou.
+			motivos := canceled.CancellationReasons
+			if len(motivos) == 2 &&
+				motivos[1].Code != nil && *motivos[1].Code == "ConditionalCheckFailed" &&
+				motivos[0].Code != nil && *motivos[0].Code == "None" {
+				return ErrLimiteAtingido
+			}
+			for _, motivo := range motivos {
+				if motivo.Code != nil && *motivo.Code == "ConditionalCheckFailed" &&
+					motivo.Message != nil && strings.Contains(*motivo.Message, "total_alarmes") {
+					return ErrLimiteAtingido
+				}
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *DynamoDBStore) AtualizarAlarme(ctx context.Context, alarme model.Alarme) error {
