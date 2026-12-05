@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   FlatList,
   Pressable,
@@ -226,7 +226,7 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
     );
   }
 
-  let vazio: React.ReactElement | undefined;
+  let vazio: ReactElement | undefined;
   if (!carregando) {
     if (erroSemDados) {
       // Erro de conexão NÃO é o mesmo que "nenhum alarme": estado próprio, com
