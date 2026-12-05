@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Modal, StyleSheet, Text, View } from 'react-native';
 import { mensagemDe } from '../servicos/http';
-import { useTema } from '../tema';
+import { raio, tipografia, useTema } from '../tema';
 import { Botao } from './Botao';
 
 interface ConfirmarExclusaoProps {
@@ -32,19 +32,28 @@ export function ConfirmarExclusao({
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={aoCancelar}>
-      <View style={styles.fundo}>
+      <View style={[styles.fundo, { backgroundColor: tema.scrim }]}>
         <View
-          style={[
-            styles.caixa,
-            { backgroundColor: tema.superficie, borderColor: tema.borda },
-          ]}
+          accessibilityViewIsModal
+          importantForAccessibility="yes"
+          style={[styles.caixa, { backgroundColor: tema.superficie, borderColor: tema.borda }]}
         >
-          <Text style={[styles.titulo, { color: tema.texto }]}>Excluir alarme?</Text>
+          <Text accessibilityRole="header" style={[styles.titulo, { color: tema.texto }]}>
+            Excluir alarme?
+          </Text>
           <Text style={[styles.texto, { color: tema.textoSecundario }]}>
             O despertador {tituloAlarme} será removido da sua conta e cancelado neste aparelho.
           </Text>
 
-          {erro ? <Text style={[styles.erro, { color: tema.perigo }]}>{erro}</Text> : null}
+          {erro ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              accessibilityRole="alert"
+              style={[styles.erro, { color: tema.perigoTexto }]}
+            >
+              {erro}
+            </Text>
+          ) : null}
 
           <View style={styles.botoes}>
             <View style={styles.botao}>
@@ -68,27 +77,26 @@ export function ConfirmarExclusao({
 const styles = StyleSheet.create({
   fundo: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
     justifyContent: 'center',
     padding: 24,
   },
   caixa: {
-    borderRadius: 16,
+    borderRadius: raio.lg,
     borderWidth: 1,
     padding: 20,
   },
   titulo: {
-    fontSize: 18,
+    fontSize: tipografia.corpoForte,
     fontWeight: '600',
     marginBottom: 8,
   },
   texto: {
-    fontSize: 14,
+    fontSize: tipografia.corpoMenor,
     lineHeight: 20,
     marginBottom: 18,
   },
   erro: {
-    fontSize: 13,
+    fontSize: tipografia.apoio,
     marginBottom: 12,
   },
   botoes: {

@@ -12,7 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { obterMetaDesafio, ROTULOS_DIFICULDADE } from '../desafios/catalogo';
 import { gerarQuestao, Questao } from '../desafios/gerador';
-import { useTema } from '../tema';
+import { ALVO, raio, tipografia, useTema } from '../tema';
 import { DesafioConfig, Dificuldade } from '../tipos';
 import { Botao } from './Botao';
 
@@ -35,6 +35,8 @@ export function ConfigurarDesafioModal({
   const [rascunho, setRascunho] = useState<DesafioConfig | null>(desafio);
   const [exemplo, setExemplo] = useState<Questao | null>(null);
 
+  // Sincroniza o rascunho quando o modal abre para OUTRO desafio. A condição
+  // por id evita regenerar o exemplo a cada re-render do pai.
   useEffect(() => {
     if (desafio) {
       const copia: DesafioConfig = {
@@ -47,7 +49,7 @@ export function ConfigurarDesafioModal({
       setRascunho(null);
       setExemplo(null);
     }
-  }, [desafio]);
+  }, [desafio?.id]);
 
   if (!rascunho) {
     return null;
@@ -86,24 +88,42 @@ export function ConfigurarDesafioModal({
       presentationStyle="pageSheet"
       onRequestClose={aoFechar}
     >
-      <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
+      <SafeAreaView
+        style={[styles.tela, { backgroundColor: tema.fundo }]}
+        accessibilityViewIsModal
+      >
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
-          <Pressable onPress={aoFechar} hitSlop={8}>
+          <Pressable
+            onPress={aoFechar}
+            accessibilityRole="button"
+            accessibilityLabel="Cancelar"
+            style={({ pressed }) => [styles.acaoAlvo, { opacity: pressed ? 0.6 : 1 }]}
+          >
             <Text style={[styles.acaoBarra, { color: tema.textoSecundario }]}>Cancelar</Text>
           </Pressable>
-          <Text style={[styles.tituloBarra, { color: tema.texto }]}>{meta.nome}</Text>
-          <Pressable onPress={() => aoSalvar(rascunho)} hitSlop={8}>
-            <Text style={[styles.acaoSalvar, { color: tema.acento }]}>Concluir</Text>
+          <Text
+            accessibilityRole="header"
+            style={[styles.tituloBarra, { color: tema.texto }]}
+            numberOfLines={1}
+          >
+            {meta.nome}
+          </Text>
+          <Pressable
+            onPress={() => aoSalvar(rascunho)}
+            accessibilityRole="button"
+            accessibilityLabel="Concluir configuração do desafio"
+            style={({ pressed }) => [styles.acaoAlvo, { opacity: pressed ? 0.6 : 1 }]}
+          >
+            <Text style={[styles.acaoSalvar, { color: tema.acentoTextoPlano }]}>Concluir</Text>
           </Pressable>
         </View>
 
         <ScrollView contentContainerStyle={styles.conteudo}>
-          {/* Cartão de prévia real */}
           {exemplo ? (
             <View
               style={[
                 styles.previa,
-                { backgroundColor: tema.superficie, borderColor: tema.borda },
+                { backgroundColor: tema.superficie, borderColor: tema.bordaControle },
               ]}
             >
               <View style={styles.previaTopo}>
@@ -112,9 +132,11 @@ export function ConfigurarDesafioModal({
                 </Text>
                 <Pressable
                   onPress={() => setExemplo(gerarQuestao(rascunho))}
-                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Gerar outro exemplo"
+                  style={({ pressed }) => [styles.alvoIcone, { opacity: pressed ? 0.6 : 1 }]}
                 >
-                  <Ionicons name="refresh" size={16} color={tema.textoSecundario} />
+                  <Ionicons name="refresh" size={16} color={tema.iconeDiscreto} />
                 </Pressable>
               </View>
               <Text style={[styles.previaEquacao, { color: tema.texto }]}>
@@ -126,7 +148,6 @@ export function ConfigurarDesafioModal({
             </View>
           ) : null}
 
-          {/* Configurações comuns + específicas */}
           <View
             style={[
               styles.grupo,
@@ -136,29 +157,70 @@ export function ConfigurarDesafioModal({
             {/* Quantidade */}
             <View style={styles.linha}>
               <Text style={[styles.rotuloLinha, { color: tema.texto }]}>Quantidade</Text>
-              <View style={styles.stepper}>
+              <View
+                style={styles.stepper}
+                accessibilityValue={{
+                  min: 1,
+                  max: 10,
+                  now: rascunho.quantidade,
+                  text: `${rascunho.quantidade} questões`,
+                }}
+              >
                 <Pressable
                   onPress={() => alterarQuantidade(-1)}
-                  style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}
+                  disabled={rascunho.quantidade <= 1}
+                  accessibilityRole="button"
+                  accessibilityLabel="Diminuir quantidade"
+                  accessibilityState={{ disabled: rascunho.quantidade <= 1 }}
+                  style={styles.passoAlvo}
                 >
-                  <Text style={[styles.stepTxt, { color: tema.texto }]}>−</Text>
+                  <View style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}>
+                    <Text
+                      style={[
+                        styles.stepTxt,
+                        {
+                          color:
+                            rascunho.quantidade <= 1 ? tema.textoSecundario : tema.texto,
+                        },
+                      ]}
+                    >
+                      −
+                    </Text>
+                  </View>
                 </Pressable>
                 <Text style={[styles.stepValor, { color: tema.texto }]}>
                   {rascunho.quantidade}
                 </Text>
                 <Pressable
                   onPress={() => alterarQuantidade(1)}
-                  style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}
+                  disabled={rascunho.quantidade >= 10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Aumentar quantidade"
+                  accessibilityState={{ disabled: rascunho.quantidade >= 10 }}
+                  style={styles.passoAlvo}
                 >
-                  <Text style={[styles.stepTxt, { color: tema.texto }]}>+</Text>
+                  <View style={[styles.stepBtn, { backgroundColor: tema.superficieSecundaria }]}>
+                    <Text
+                      style={[
+                        styles.stepTxt,
+                        {
+                          color:
+                            rascunho.quantidade >= 10 ? tema.textoSecundario : tema.texto,
+                        },
+                      ]}
+                    >
+                      +
+                    </Text>
+                  </View>
                 </Pressable>
               </View>
             </View>
 
-            {/* Dificuldade */}
+            {/* Dificuldade — segmentado com acento (ação de destaque da tela) */}
             <View style={[styles.blocoSegmentado, { borderTopColor: tema.borda }]}>
               <Text style={[styles.rotuloLinha, { color: tema.texto }]}>Dificuldade</Text>
               <View
+                accessibilityRole="radiogroup"
                 style={[
                   styles.trilhoSegmento,
                   { backgroundColor: tema.superficieSecundaria },
@@ -170,9 +232,13 @@ export function ConfigurarDesafioModal({
                     <Pressable
                       key={dif}
                       onPress={() => alterarDificuldade(dif)}
-                      style={[
+                      accessibilityRole="radio"
+                      accessibilityLabel={ROTULOS_DIFICULDADE[dif]}
+                      accessibilityState={{ selected: ativo }}
+                      style={({ pressed }) => [
                         styles.segmento,
                         ativo && { backgroundColor: tema.acento },
+                        { opacity: pressed ? 0.8 : 1 },
                       ]}
                     >
                       <Text
@@ -189,7 +255,7 @@ export function ConfigurarDesafioModal({
               </View>
             </View>
 
-            {/* Opção específica por tipo de desafio */}
+            {/* Opção por tipo */}
             {rascunho.tipo === 'aritmetica' ? (
               <View style={[styles.linha, { borderTopWidth: 1, borderTopColor: tema.borda }]}>
                 <Text style={[styles.rotuloLinha, { color: tema.texto }]}>
@@ -198,6 +264,7 @@ export function ConfigurarDesafioModal({
                 <Switch
                   value={rascunho.opcoes?.incluir_subtracao ?? true}
                   onValueChange={(v) => alterarOpcao('incluir_subtracao', v)}
+                  accessibilityLabel="Incluir subtração"
                   trackColor={{ false: tema.switchDesligado, true: tema.acento }}
                   thumbColor="#FFFFFF"
                 />
@@ -212,6 +279,7 @@ export function ConfigurarDesafioModal({
                 <Switch
                   value={rascunho.opcoes?.permitir_negativos ?? false}
                   onValueChange={(v) => alterarOpcao('permitir_negativos', v)}
+                  accessibilityLabel="Permitir resultados negativos"
                   trackColor={{ false: tema.switchDesligado, true: tema.acento }}
                   thumbColor="#FFFFFF"
                 />
@@ -224,6 +292,7 @@ export function ConfigurarDesafioModal({
                   O que pedir na resposta
                 </Text>
                 <View
+                  accessibilityRole="radiogroup"
                   style={[
                     styles.trilhoSegmento,
                     { backgroundColor: tema.superficieSecundaria },
@@ -239,9 +308,19 @@ export function ConfigurarDesafioModal({
                       <Pressable
                         key={opt.valor}
                         onPress={() => alterarOpcao('objetivo', opt.valor)}
-                        style={[
+                        accessibilityRole="radio"
+                        accessibilityLabel={opt.label}
+                        accessibilityState={{ selected: ativo }}
+                        style={({ pressed }) => [
                           styles.segmento,
-                          ativo && { backgroundColor: tema.superficie },
+                          // Ativo por superfície + borda de controle: 1,08:1 de
+                          // superfície sozinho era praticamente invisível.
+                          ativo && {
+                            backgroundColor: tema.superficie,
+                            borderWidth: 1,
+                            borderColor: tema.bordaControle,
+                          },
+                          { opacity: pressed ? 0.8 : 1 },
                         ]}
                       >
                         <Text
@@ -278,15 +357,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 6,
     borderBottomWidth: 1,
+    gap: 8,
   },
-  acaoBarra: { fontSize: 15 },
-  tituloBarra: { fontSize: 16, fontWeight: '600' },
-  acaoSalvar: { fontSize: 15, fontWeight: '600' },
+  acaoAlvo: {
+    minHeight: ALVO,
+    minWidth: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  acaoBarra: { fontSize: tipografia.corpo },
+  tituloBarra: { fontSize: tipografia.tituloComponente, fontWeight: '600', flexShrink: 1 },
+  acaoSalvar: { fontSize: tipografia.corpo, fontWeight: '600' },
   conteudo: { padding: 16, gap: 16 },
   previa: {
-    borderRadius: 12,
+    borderRadius: raio.md,
     borderWidth: 1,
     padding: 16,
     alignItems: 'center',
@@ -298,16 +384,23 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 8,
   },
-  previaTag: { fontSize: 11, fontWeight: '600', letterSpacing: 0.6 },
+  alvoIcone: {
+    width: ALVO,
+    height: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previaTag: { fontSize: tipografia.rotuloSecao, fontWeight: '600', letterSpacing: 0.6 },
   previaEquacao: {
-    fontSize: 22,
+    fontSize: tipografia.subtituloSecao,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
     marginVertical: 4,
+    textAlign: 'center',
   },
-  previaDetalhe: { fontSize: 12, marginTop: 4 },
+  previaDetalhe: { fontSize: tipografia.micro, marginTop: 4, textAlign: 'center' },
   grupo: {
-    borderRadius: 12,
+    borderRadius: raio.md,
     borderWidth: 1,
     overflow: 'hidden',
   },
@@ -316,22 +409,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 4,
+    gap: 8,
   },
-  rotuloLinha: { fontSize: 15 },
-  stepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  stepBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
+  rotuloLinha: { fontSize: tipografia.corpo, flexShrink: 1 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  passoAlvo: {
+    width: ALVO,
+    height: ALVO,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepTxt: { fontSize: 18, fontWeight: '500' },
+  stepBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: raio.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepTxt: { fontSize: tipografia.corpoForte, fontWeight: '500' },
   stepValor: {
-    width: 28,
+    minWidth: 28,
     textAlign: 'center',
-    fontSize: 15,
+    fontSize: tipografia.corpo,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
@@ -344,14 +444,16 @@ const styles = StyleSheet.create({
   trilhoSegmento: {
     flexDirection: 'row',
     padding: 3,
-    borderRadius: 10,
+    borderRadius: raio.sm,
     gap: 4,
   },
   segmento: {
     flex: 1,
+    minHeight: ALVO,
     paddingVertical: 8,
-    borderRadius: 8,
+    borderRadius: raio.sm,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  textoSegmento: { fontSize: 13, fontWeight: '600' },
+  textoSegmento: { fontSize: tipografia.apoio, fontWeight: '600' },
 });

@@ -1,5 +1,5 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
-import { useTema } from '../tema';
+import { ALVO, raio, tipografia, useTema } from '../tema';
 
 type Variante = 'primario' | 'secundario' | 'perigo';
 
@@ -9,6 +9,8 @@ interface BotaoProps {
   variante?: Variante;
   carregando?: boolean;
   desabilitado?: boolean;
+  /** Descrição para leitor de tela quando o rótulo sozinho não basta. */
+  acessibilidadeRotulo?: string;
 }
 
 export function Botao({
@@ -17,6 +19,7 @@ export function Botao({
   variante = 'primario',
   carregando = false,
   desabilitado = false,
+  acessibilidadeRotulo,
 }: BotaoProps) {
   const tema = useTema();
 
@@ -29,19 +32,29 @@ export function Botao({
   const cor = cores[variante];
   const travado = carregando || desabilitado;
 
+  // Desabilitado troca a COR, não a opacidade do container: opacidade derruba o
+  // contraste do rótulo junto com o fundo. superficieSecundaria + textoSecundario
+  // mantém o par acima de 4,5:1 nos dois temas.
+  const fundoEfetivo = travado && !carregando ? tema.superficieSecundaria : cor.fundo;
+  const textoEfetivo = travado && !carregando ? tema.textoSecundario : cor.texto;
+
   return (
     <Pressable
       onPress={aoTocar}
       disabled={travado}
+      accessibilityRole="button"
+      accessibilityLabel={acessibilidadeRotulo ?? rotulo}
+      accessibilityState={{ disabled: travado, busy: carregando }}
+      pressRetentionOffset={{ top: 20, left: 20, right: 20, bottom: 30 }}
       style={({ pressed }) => [
         styles.botao,
-        { backgroundColor: cor.fundo, opacity: pressed || travado ? 0.6 : 1 },
+        { backgroundColor: fundoEfetivo, opacity: pressed && !travado ? 0.85 : 1 },
       ]}
     >
       {carregando ? (
-        <ActivityIndicator color={cor.texto} />
+        <ActivityIndicator color={textoEfetivo} />
       ) : (
-        <Text style={[styles.rotulo, { color: cor.texto }]}>{rotulo}</Text>
+        <Text style={[styles.rotulo, { color: textoEfetivo }]}>{rotulo}</Text>
       )}
     </Pressable>
   );
@@ -49,14 +62,17 @@ export function Botao({
 
 const styles = StyleSheet.create({
   botao: {
-    minHeight: 46,
+    // minHeight, nunca height: a 200% de fonte o rótulo precisa crescer.
+    minHeight: ALVO,
     paddingHorizontal: 16,
-    borderRadius: 10,
+    paddingVertical: 12,
+    borderRadius: raio.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
   rotulo: {
-    fontSize: 15,
+    fontSize: tipografia.corpo,
     fontWeight: '600',
+    textAlign: 'center',
   },
 });

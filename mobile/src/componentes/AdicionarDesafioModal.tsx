@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CATALOGO_DESAFIOS, ItemCatalogo } from '../desafios/catalogo';
-import { useTema } from '../tema';
+import { ALVO, raio, tipografia, useTema } from '../tema';
 import { DesafioConfig } from '../tipos';
 
 interface AdicionarDesafioModalProps {
@@ -37,12 +37,26 @@ export function AdicionarDesafioModal({
       presentationStyle="pageSheet"
       onRequestClose={aoFechar}
     >
-      <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
+      <SafeAreaView
+        style={[styles.tela, { backgroundColor: tema.fundo }]}
+        accessibilityViewIsModal
+      >
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
-          <Pressable onPress={aoFechar} hitSlop={8}>
+          <Pressable
+            onPress={aoFechar}
+            accessibilityRole="button"
+            accessibilityLabel="Fechar"
+            style={({ pressed }) => [styles.acaoAlvo, { opacity: pressed ? 0.6 : 1 }]}
+          >
             <Text style={[styles.acaoBarra, { color: tema.textoSecundario }]}>Fechar</Text>
           </Pressable>
-          <Text style={[styles.tituloBarra, { color: tema.texto }]}>Adicionar desafio</Text>
+          <Text
+            accessibilityRole="header"
+            style={[styles.tituloBarra, { color: tema.texto }]}
+            numberOfLines={1}
+          >
+            Adicionar desafio
+          </Text>
           <View style={styles.espacoBarra} />
         </View>
 
@@ -64,10 +78,15 @@ export function AdicionarDesafioModal({
                     key={item.tipo}
                     disabled={!item.disponivel}
                     onPress={() => escolherItem(item)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${item.nome}. ${item.resumo}`}
+                    accessibilityState={{ disabled: !item.disponivel }}
                     style={({ pressed }) => [
                       styles.linha,
                       idx > 0 && { borderTopWidth: 1, borderTopColor: tema.borda },
-                      { opacity: !item.disponivel ? 0.45 : pressed ? 0.7 : 1 },
+                      // Indisponível não muda opacidade: o selo "Em breve" já diz,
+                      // e opacidade derruba o contraste do nome junto.
+                      { opacity: pressed ? 0.7 : 1 },
                     ]}
                   >
                     <View style={styles.textos}>
@@ -78,7 +97,11 @@ export function AdicionarDesafioModal({
                     </View>
 
                     {item.disponivel ? (
-                      <Ionicons name="add-circle-outline" size={22} color={tema.acento} />
+                      <Ionicons
+                        name="add-circle-outline"
+                        size={22}
+                        color={tema.acentoTextoPlano}
+                      />
                     ) : (
                       <View
                         style={[
@@ -112,19 +135,25 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderBottomWidth: 1,
   },
-  acaoBarra: { fontSize: 15 },
-  tituloBarra: { fontSize: 16, fontWeight: '600' },
-  espacoBarra: { width: 48 },
+  acaoAlvo: {
+    minHeight: ALVO,
+    minWidth: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  acaoBarra: { fontSize: tipografia.corpo },
+  tituloBarra: { fontSize: tipografia.tituloComponente, fontWeight: '600', flexShrink: 1 },
+  espacoBarra: { width: ALVO },
   conteudo: { padding: 16, gap: 18 },
   blocoGrupo: { gap: 6 },
   secao: {
-    fontSize: 11,
+    fontSize: tipografia.rotuloSecao,
     fontWeight: '600',
     letterSpacing: 0.6,
     marginLeft: 4,
   },
   grupo: {
-    borderRadius: 12,
+    borderRadius: raio.md,
     borderWidth: 1,
     overflow: 'hidden',
   },
@@ -137,12 +166,12 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   textos: { flex: 1 },
-  nome: { fontSize: 15, fontWeight: '500' },
-  resumo: { fontSize: 12, marginTop: 2 },
+  nome: { fontSize: tipografia.corpo, fontWeight: '500' },
+  resumo: { fontSize: tipografia.micro, marginTop: 2 },
   badgeEmBreve: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
   },
-  textoEmBreve: { fontSize: 11, fontWeight: '500' },
+  textoEmBreve: { fontSize: tipografia.rotuloSecao, fontWeight: '500' },
 });

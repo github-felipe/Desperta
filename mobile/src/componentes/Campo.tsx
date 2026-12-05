@@ -1,47 +1,76 @@
-import { StyleSheet, Text, TextInput, TextInputProps, View } from 'react-native';
-import { useTema } from '../tema';
+import { forwardRef } from 'react';
+import {
+  StyleSheet,
+  Text,
+  TextInput,
+  type TextInputInstance,
+  type TextInputProps,
+  View,
+} from 'react-native';
+import { ALVO, raio, tipografia, useTema } from '../tema';
 
 interface CampoProps extends TextInputProps {
   rotulo: string;
+  /** Texto de apoio permanente (não é erro). */
+  ajuda?: string;
 }
 
-export function Campo({ rotulo, editable = true, ...resto }: CampoProps) {
+/**
+ * Campo de formulário com rótulo, ajuda opcional e borda de controle acessível.
+ * `ref` aponta para o `TextInput` (usado para focar o campo com erro).
+ */
+export const Campo = forwardRef<TextInputInstance, CampoProps>(function Campo(
+  { rotulo, ajuda, editable = true, ...resto },
+  ref,
+) {
   const tema = useTema();
 
   return (
     <View style={styles.campo}>
       <Text style={[styles.rotulo, { color: tema.textoSecundario }]}>{rotulo}</Text>
       <TextInput
+        ref={ref}
+        accessibilityLabel={rotulo}
         style={[
           styles.entrada,
           {
             backgroundColor: editable ? tema.superficie : tema.superficieSecundaria,
-            borderColor: tema.borda,
+            // bordaControle (>=3:1) e nao `borda` (1,2:1): e o unico limite visual
+            // de um componente interativo, entao cai em WCAG 1.4.11.
+            borderColor: editable ? tema.bordaControle : tema.borda,
             color: editable ? tema.texto : tema.textoSecundario,
           },
         ]}
-        placeholderTextColor={tema.textoSuave}
+        placeholderTextColor={tema.textoSecundario}
         editable={editable}
         {...resto}
       />
+      {ajuda ? (
+        <Text style={[styles.ajuda, { color: tema.textoSecundario }]}>{ajuda}</Text>
+      ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   campo: {
-    marginBottom: 14,
+    marginBottom: 16,
   },
   rotulo: {
-    fontSize: 13,
+    fontSize: tipografia.apoio,
     fontWeight: '500',
     marginBottom: 6,
   },
   entrada: {
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: raio.md,
     paddingHorizontal: 12,
-    paddingVertical: 11,
-    fontSize: 16,
+    paddingVertical: 12,
+    fontSize: tipografia.entrada,
+    minHeight: ALVO,
+  },
+  ajuda: {
+    fontSize: tipografia.micro,
+    marginTop: 6,
   },
 });

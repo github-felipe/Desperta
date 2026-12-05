@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { resolverFonteAudio, SONS_PADRAO } from '../servicos/sons';
-import { useTema } from '../tema';
+import { ALVO, raio, tipografia, useTema } from '../tema';
 
 interface SeletorAudioModalProps {
   visivel: boolean;
@@ -85,12 +85,26 @@ export function SeletorAudioModal({
       presentationStyle="pageSheet"
       onRequestClose={aoFechar}
     >
-      <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
+      <SafeAreaView
+        style={[styles.tela, { backgroundColor: tema.fundo }]}
+        accessibilityViewIsModal
+      >
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
-          <Pressable onPress={aoFechar} hitSlop={8}>
+          <Pressable
+            onPress={aoFechar}
+            accessibilityRole="button"
+            accessibilityLabel="Fechar"
+            style={({ pressed }) => [styles.acaoAlvo, { opacity: pressed ? 0.6 : 1 }]}
+          >
             <Text style={[styles.acaoBarra, { color: tema.textoSecundario }]}>Fechar</Text>
           </Pressable>
-          <Text style={[styles.tituloBarra, { color: tema.texto }]}>Som do despertador</Text>
+          <Text
+            accessibilityRole="header"
+            style={[styles.tituloBarra, { color: tema.texto }]}
+            numberOfLines={1}
+          >
+            Som do despertador
+          </Text>
           <View style={styles.espacoBarra} />
         </View>
 
@@ -123,12 +137,15 @@ export function SeletorAudioModal({
                       aoSelecionar(som.id, som.nome);
                       aoFechar();
                     }}
+                    accessibilityRole="radio"
+                    accessibilityLabel={`${som.nome}. ${som.descricao}`}
+                    accessibilityState={{ selected: ativo }}
                     style={styles.linhaEsquerda}
                   >
                     <Ionicons
                       name={ativo ? 'checkmark-circle' : 'ellipse-outline'}
                       size={20}
-                      color={ativo ? tema.acento : tema.textoSuave}
+                      color={ativo ? tema.acento : tema.iconeDiscreto}
                     />
                     <View style={styles.textos}>
                       <Text style={[styles.nomeSom, { color: tema.texto }]}>{som.nome}</Text>
@@ -140,17 +157,17 @@ export function SeletorAudioModal({
 
                   <Pressable
                     onPress={() => alternarPrevia(som.id)}
-                    hitSlop={8}
-                    style={[
-                      styles.botaoPrevia,
-                      { backgroundColor: tema.superficieSecundaria },
-                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      tocando ? `Parar prévia de ${som.nome}` : `Ouvir prévia de ${som.nome}`
+                    }
+                    style={({ pressed }) => [styles.alvoPrevia, { opacity: pressed ? 0.7 : 1 }]}
                   >
-                    <Ionicons
-                      name={tocando ? 'stop' : 'play'}
-                      size={14}
-                      color={tema.texto}
-                    />
+                    <View
+                      style={[styles.botaoPrevia, { backgroundColor: tema.superficieSecundaria }]}
+                    >
+                      <Ionicons name={tocando ? 'stop' : 'play'} size={14} color={tema.texto} />
+                    </View>
                   </Pressable>
                 </View>
               );
@@ -182,30 +199,47 @@ export function SeletorAudioModal({
                 </View>
                 <Pressable
                   onPress={() => alternarPrevia(audioAtual)}
-                  hitSlop={8}
-                  style={[
-                    styles.botaoPrevia,
-                    { backgroundColor: tema.superficieSecundaria },
-                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    tocandoId === audioAtual ? 'Parar prévia do áudio' : 'Ouvir prévia do áudio'
+                  }
+                  style={({ pressed }) => [styles.alvoPrevia, { opacity: pressed ? 0.7 : 1 }]}
                 >
-                  <Ionicons
-                    name={tocandoId === audioAtual ? 'stop' : 'play'}
-                    size={14}
-                    color={tema.texto}
-                  />
+                  <View
+                    style={[styles.botaoPrevia, { backgroundColor: tema.superficieSecundaria }]}
+                  >
+                    <Ionicons
+                      name={tocandoId === audioAtual ? 'stop' : 'play'}
+                      size={14}
+                      color={tema.texto}
+                    />
+                  </View>
                 </Pressable>
               </View>
             ) : null}
 
-            <Pressable onPress={escolherDoAparelho} style={styles.linhaArquivo}>
-              <Ionicons name="folder-open-outline" size={18} color={tema.acento} />
-              <Text style={[styles.textoArquivo, { color: tema.acento }]}>
+            <Pressable
+              onPress={escolherDoAparelho}
+              accessibilityRole="button"
+              accessibilityLabel="Escolher áudio do aparelho"
+              style={styles.linhaArquivo}
+            >
+              <Ionicons name="folder-open-outline" size={18} color={tema.acentoTextoPlano} />
+              <Text style={[styles.textoArquivo, { color: tema.acentoTextoPlano }]}>
                 Escolher áudio do aparelho...
               </Text>
             </Pressable>
           </View>
 
-          {erro ? <Text style={[styles.erro, { color: tema.perigo }]}>{erro}</Text> : null}
+          {erro ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              accessibilityRole="alert"
+              style={[styles.erro, { color: tema.perigoTexto }]}
+            >
+              {erro}
+            </Text>
+          ) : null}
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -222,19 +256,25 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderBottomWidth: 1,
   },
-  acaoBarra: { fontSize: 15 },
-  tituloBarra: { fontSize: 16, fontWeight: '600' },
-  espacoBarra: { width: 48 },
+  acaoAlvo: {
+    minHeight: ALVO,
+    minWidth: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  acaoBarra: { fontSize: tipografia.corpo },
+  tituloBarra: { fontSize: tipografia.tituloComponente, fontWeight: '600', flexShrink: 1 },
+  espacoBarra: { width: ALVO },
   conteudo: { padding: 16, gap: 10 },
   secao: {
-    fontSize: 11,
+    fontSize: tipografia.rotuloSecao,
     fontWeight: '600',
     letterSpacing: 0.6,
     marginTop: 8,
     marginLeft: 4,
   },
   grupo: {
-    borderRadius: 12,
+    borderRadius: raio.md,
     borderWidth: 1,
     overflow: 'hidden',
   },
@@ -243,7 +283,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 6,
     gap: 12,
   },
   linhaEsquerda: {
@@ -253,12 +293,18 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   textos: { flex: 1 },
-  nomeSom: { fontSize: 15, fontWeight: '500' },
-  descSom: { fontSize: 12, marginTop: 2 },
+  nomeSom: { fontSize: tipografia.corpo, fontWeight: '500' },
+  descSom: { fontSize: tipografia.micro, marginTop: 2 },
+  alvoPrevia: {
+    width: ALVO,
+    height: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   botaoPrevia: {
     width: 32,
     height: 32,
-    borderRadius: 16,
+    borderRadius: raio.full,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -269,6 +315,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 14,
   },
-  textoArquivo: { fontSize: 15, fontWeight: '500' },
-  erro: { fontSize: 13, textAlign: 'center', marginTop: 8 },
+  textoArquivo: { fontSize: tipografia.corpo, fontWeight: '500' },
+  erro: { fontSize: tipografia.apoio, textAlign: 'center', marginTop: 8 },
 });
