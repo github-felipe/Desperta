@@ -297,6 +297,32 @@ checar(
   'AlarmConfiguration.alarm(schedule:attributes:...:sound:)',
   /AlarmConfiguration<[^>]*>\.alarm\(/.test(swift) && /sound:\s*som/.test(swift),
 );
+// O `title` do alerta é `LocalizedStringResource`, que NÃO aceita `String` de
+// runtime (só literal) — e os dois inicializadores têm disponibilidade
+// diferente: o sem `stopButton` é 26.1+, o com `stopButton` é 26.0 e
+// deprecado. Usar só o novo quebra o build em 26.0; usar só o antigo enche o
+// build de aviso de deprecação. A sonda cobra o par `#available(26.1)`.
+checar(
+  'title vira LocalizedStringResource (String de runtime não converte)',
+  /LocalizedStringResource\(stringLiteral:/.test(swift),
+  /Alert\(title:\s*pedido\.titulo/.test(swift)
+    ? 'passa `String` direto em `title:` — não compila (LocalizedStringResource só aceita literal)'
+    : '',
+);
+checar(
+  'cobre a disponibilidade 26.0 × 26.1 do inicializador do Alert',
+  /#available\(iOS 26\.1, \*\)/.test(swift) && /stopButton:/.test(swift),
+  /#available\(iOS 26\.1, \*\)/.test(swift)
+    ? ''
+    : 'usa só um dos inicializadores: ou não compila em 26.0, ou avisa deprecação em todo build',
+);
+checar(
+  'o som NÃO é opcional (AlertSound = .default, não nil)',
+  /let som:\s*AlertConfiguration\.AlertSound\s*=/.test(semComentarios(swift)),
+  /AlertSound\?/.test(semComentarios(swift))
+    ? 'declara `AlertSound?` — a API pede o tipo não-opcional (`sound: AlertSound = .default`)'
+    : '',
+);
 checar(
   'pede autorização (requestAuthorization) e reporta o estado',
   /requestAuthorization\(\)/.test(swift) && /authorizationState/.test(swift),

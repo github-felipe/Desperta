@@ -190,12 +190,32 @@ public class SomDoSistemaModule: Module {
     // converte sozinha — só literal se converte. O initializer explícito é o
     // caminho.
     //
-    // O botão de parar NÃO é declarado aqui: no iOS 26 ele é fornecido pelo
-    // sistema (`AlarmPresentation.Alert` só expõe `secondaryButton`; o
-    // initializer com `stopButton` está deprecado).
+    // **Cuidado com a disponibilidade entre 26.0 e 26.1**, que a doc separa:
+    //   - `init(title:secondaryButton:secondaryButtonBehavior:)` → iOS **26.1+**
+    //   - `init(title:stopButton:secondaryButton:secondaryButtonBehavior:)`
+    //     → iOS 26.0, **deprecado** em 26.1
+    // O `AlarmManager` inteiro é 26.0+, então usar só o inicializador novo
+    // deixaria o app que instala em 26.0 sem compilar (erro de disponibilidade:
+    // "only available in iOS 26.1 or newer"), e usar só o antigo cuspiria aviso
+    // de deprecação em todo build. O `#available(26.1)` cobre os dois.
     // <https://developer.apple.com/documentation/alarmkit/alarmpresentation/alert-swift.struct>
     let tituloDoAlarme = LocalizedStringResource(stringLiteral: pedido.titulo)
-    let alerta = AlarmPresentation.Alert(title: tituloDoAlarme)
+    let alerta: AlarmPresentation.Alert
+    if #available(iOS 26.1, *) {
+      alerta = AlarmPresentation.Alert(title: tituloDoAlarme)
+    } else {
+      // O botão de parar aqui é o do SISTEMA: o `stopButton` só existe para
+      // satisfazer a assinatura de 26.0, e a doc já avisa que ele "will no
+      // longer be used".
+      alerta = AlarmPresentation.Alert(
+        title: tituloDoAlarme,
+        stopButton: AlarmButton(
+          text: LocalizedStringResource(stringLiteral: "Desligar"),
+          textColor: .white,
+          systemImageName: "stop.circle"
+        )
+      )
+    }
     let apresentacao = AlarmPresentation(alert: alerta)
 
     let atributos = AlarmAttributes<DespertaAlarmeMetadata>(
