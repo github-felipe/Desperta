@@ -19,7 +19,7 @@ import {
   reagendarAlarmeUnico,
   sincronizarAgendaLocal,
 } from './src/servicos/agendaLocal';
-import { contarAlarmesLocais } from './src/servicos/alarmesLocal';
+import { adotarComoLocais, contarAlarmesLocais, lerAlarmesLocais } from './src/servicos/alarmesLocal';
 import {
   enviarParaConta,
   listar as listarAlarmesDe,
@@ -228,16 +228,24 @@ export default function App() {
     // triggers seguem; sem isso o despertador de amanhã morreria porque o
     // usuário trocou de conta.
     await apagarSessao();
+
+    // Os alarmes que vieram da conta passam a ser do aparelho. Sem esta adoção
+    // a tela do convidado (que lê `alarmesLocal`) abriria vazia depois do
+    // logout, e o usuário veria o despertador de amanhã "sumir" — mesmo com o
+    // trigger agendado.
+    const daConta = await lerCacheAlarmes();
+    await adotarComoLocais(daConta);
+
     setAlarmeTocando(null);
     setSessao(null);
     setSheetAberto(false);
     setAvisoConta('');
 
-    // Volta a agendar a partir do que está no aparelho: os alarmes que vieram
-    // da conta continuam no cache e passam a ser locais.
-    const cache = await lerCacheAlarmes();
-    if (cache.length > 0) {
-      await sincronizarAgendaLocal(cache);
+    // Reagenda a partir do que está no aparelho: mesma lista visível, mesmos
+    // triggers, fonte nova.
+    const locais = await lerAlarmesLocais();
+    if (locais.length > 0) {
+      await sincronizarAgendaLocal(locais);
     }
     AccessibilityInfo.announceForAccessibility(
       'Você saiu. Seus alarmes continuam neste aparelho.',

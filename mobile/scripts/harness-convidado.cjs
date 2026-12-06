@@ -190,6 +190,32 @@ const sessao = { token: 'tk', usuario: { id: 'u1', nome: 'QA', email: 'qa@teste.
     `n=${semDuplicata.length} ids=${semDuplicata.map((a) => a.id).join(',')}`);
   checar('lista com conta: nesse caso vence a versão do servidor', semDuplicata[0].id === 'srv_FALHA');
 
+  // ===== 9. Logout: os alarmes da conta viram do aparelho =====
+  // Sem isto a tela do convidado abriria VAZIA depois do logout — o usuário
+  // veria o despertador de amanhã "sumir" com o trigger ainda agendado.
+  const convidado = require(path.join(alvo, 'servicos/alarmesLocal.js'));
+  reset();
+  const daConta = [
+    { ...dados({ rotulo: 'Da conta' }), id: 'srv_1', usuario_id: 'u1', excluido: false, criado_em: '', atualizado_em: '' },
+  ];
+  const adotados = await convidado.adotarComoLocais(daConta);
+  checar('logout: os alarmes da conta são adotados como locais', adotados === 1, `adotados=${adotados}`);
+  const aposAdocao = await repo.listar(null);
+  checar('logout: a tela do convidado não abre vazia', aposAdocao.length === 1 && aposAdocao[0].rotulo === 'Da conta');
+  checar('logout: o alarme adotado recebe id local (o do servidor não edita sem sessão)',
+    aposAdocao[0].id.startsWith('local_'), `id=${aposAdocao[0].id}`);
+  checar('logout: o alarme adotado perde o usuario_id', aposAdocao[0].usuario_id === '');
+
+  // Sair e entrar de novo não multiplica: assinatura idêntica não é adotada 2x.
+  const segundaVez = await convidado.adotarComoLocais(daConta);
+  checar('logout: sair e voltar não duplica a lista', segundaVez === 0 && (await repo.listar(null)).length === 1,
+    `adotados=${segundaVez}`);
+
+  // E o despertador continua agendado depois da adoção.
+  const r = await agenda.sincronizarAgendaLocal(await repo.listar(null));
+  checar('logout: o alarme adotado é agendado (despertador de amanhã sobrevive)',
+    r.falhas === 0 && triggers().length > 0, `triggers=${triggers().length} falhas=${r.falhas}`);
+
   console.log(`\n>>> ${falhas} falha(s)`);
   process.exit(falhas === 0 ? 0 : 1);
 })().catch((e) => {

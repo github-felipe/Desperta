@@ -89,3 +89,51 @@ export async function excluirAlarmeLocal(id: string): Promise<void> {
   const lista = await lerAlarmesLocais();
   await salvarAlarmesLocais(lista.filter((a) => a.id !== id));
 }
+
+/** Identidade "o usuário não distingue" — usada para não adotar duas vezes. */
+function assinatura(alarme: Alarme): string {
+  const desafios = alarme.desafios
+    .map((d) => `${d.tipo}:${d.dificuldade}:${d.quantidade}`)
+    .sort()
+    .join(',');
+  return [alarme.rotulo, alarme.horario, [...alarme.dias_semana].sort().join('|'), desafios].join('#');
+}
+
+/**
+ * Torna alarmes da CONTA em alarmes do convidado.
+ *
+ * É o que impede o logout de esvaziar a tela: ao sair, os alarmes que vieram da
+ * conta passam a ser do aparelho, com id local novo (o id do servidor não vale
+ * mais para editar sem sessão) e sem `usuario_id`. Deduplica por assinatura, de
+ * forma que sair e entrar repetidas vezes não multiplica a lista.
+ *
+ * Política de posse documentada no relatório: **o aparelho fica com uma cópia
+ * utilizável** de tudo o que estava na tela; o servidor continua dono da versão
+ * dele. Se o usuário entrar de novo, o envio dos locais recria os que faltarem
+ * e o dedupe por assinatura evita duplicata.
+ */
+export async function adotarComoLocais(alarmes: Alarme[]): Promise<number> {
+  if (alarmes.length === 0) {
+    return 0;
+  }
+  const atuais = await lerAlarmesLocais();
+  const assinaturas = new Set(atuais.map(assinatura));
+  const novos: Alarme[] = [];
+  for (const alarme of alarmes) {
+    const chave = assinatura(alarme);
+    if (assinaturas.has(chave)) {
+      continue;
+    }
+    assinaturas.add(chave);
+    novos.push({
+      ...alarme,
+      id: novoId(),
+      usuario_id: '',
+      excluido: false,
+    });
+  }
+  if (novos.length > 0) {
+    await salvarAlarmesLocais([...atuais, ...novos]);
+  }
+  return novos.length;
+}
