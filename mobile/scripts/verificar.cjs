@@ -91,6 +91,26 @@ ok = rodar('Acessibilidade (steppers, anúncio de erro, Dynamic Type)', 'node', 
   'scripts/verifica-a11y.cjs',
 ]) && ok;
 
+// 3d. Primeiro frame do convidado (card F12). Precisa do App compilado com JSX e
+//     de `react-test-renderer`; sem ele a sonda sai com 0 e imprime PULADO —
+//     não vale quebrar a suíte por uma dependência de sonda.
+const buildApp = path.join(saida, 'app');
+process.stdout.write('\n=== Primeiro frame do convidado (sem spinner) ===\n');
+try {
+  execFileSync('npx', [
+    'tsc', 'App.tsx', '--ignoreConfig', '--outDir', buildApp,
+    '--module', 'commonjs', '--target', 'es2022', '--jsx', 'react-jsx',
+    '--skipLibCheck', '--esModuleInterop', '--allowSyntheticDefaultImports',
+  ], { cwd: raiz, stdio: ['ignore', 'pipe', 'pipe'] });
+  ok = rodar('Primeiro frame do convidado', 'node', [
+    'scripts/probe-frame1.cjs', buildApp,
+  ]) && ok;
+} catch (e) {
+  console.error('não foi possível compilar App.tsx para a sonda de frame 1');
+  if (e.stderr) console.error(String(e.stderr).slice(0, 500));
+  ok = false;
+}
+
 // 4. Contraste do tema (WCAG 1.4.3 / 1.4.11), nos dois temas.
 ok = rodar('Contraste do tema', 'node', ['scripts/verifica-contraste.mjs']) && ok;
 
