@@ -39,3 +39,14 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Módulo local (expo-modules-core): o Gradle/Xcode geram artefatos DENTRO do
+# módulo quando o build roda. O `/android` e `/ios` acima são os do app, não os
+# de `modules/*/android|ios` — sem estas linhas o build do PC de memória deixa
+# `modules/*/android/build/` e `.gradle/` como untracked e alguém commita.
+modules/*/android/build/
+modules/*/android/.gradle/
+modules/*/android/.cxx/
+modules/*/ios/build/
+modules/*/ios/Pods/
+modules/*/.build/

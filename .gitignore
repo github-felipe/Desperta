@@ -33,3 +33,6 @@ Thumbs.db
 
 # worktree local: node_modules compartilhado via symlink (nunca versionar)
 mobile/node_modules
+
+# Expo: o app vive em mobile/, mas um `expo start` na raiz cria .expo/ aqui
+.expo/
