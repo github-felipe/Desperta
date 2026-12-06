@@ -150,6 +150,32 @@ if (buildOk) {
   ]) && ok;
 }
 
+// 3i. Campo de resposta em questão INTEIRA (card B2-A). Precisa do próprio build
+//     porque a sonda troca `desafios/gerador` no require cache: a tela tem de
+//     estar num diretório em que ela e o gerador sejam irmãos previsíveis —
+//     dentro do build do App eles ficam sob `src/` e a troca não pega.
+const buildDesafio = path.join(saida, 'desafio');
+process.stdout.write('\n=== Compilando a tela de desafio para a sonda B2-A ===\n');
+let buildDesafioOk = false;
+try {
+  execFileSync('npx', [
+    'tsc', 'src/telas/TelaDesafioAlarme.tsx', '--ignoreConfig', '--outDir', buildDesafio,
+    '--module', 'commonjs', '--target', 'es2022', '--jsx', 'react-jsx',
+    '--skipLibCheck', '--esModuleInterop', '--allowSyntheticDefaultImports',
+  ], { cwd: raiz, stdio: ['ignore', 'pipe', 'pipe'] });
+  buildDesafioOk = true;
+} catch (e) {
+  console.error('não foi possível compilar TelaDesafioAlarme.tsx para a sonda B2-A');
+  if (e.stderr) console.error(String(e.stderr).slice(0, 500));
+  ok = false;
+}
+
+if (buildDesafioOk) {
+  ok = rodar('Campo de resposta: questão inteira recusa decimal e explica', 'node', [
+    'scripts/probe-b2a-resposta-inteira.cjs', buildDesafio,
+  ]) && ok;
+}
+
 // 4. Contraste do tema (WCAG 1.4.3 / 1.4.11), nos dois temas.
 ok = rodar('Contraste do tema', 'node', ['scripts/verifica-contraste.mjs']) && ok;
 
