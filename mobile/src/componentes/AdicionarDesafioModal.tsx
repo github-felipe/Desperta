@@ -171,7 +171,11 @@ const styles = StyleSheet.create({
   badgeEmBreve: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 6,
+    // Era 6 — degrau inexistente na escala (8/12/16/999). Vira o vizinho
+    // `raio.sm` (8): o chip tem ~19 dp de altura, então 8 já arredonda quase
+    // como pílula, que é o desenho de chip de status; 12 (raio.md) estouraria a
+    // altura e viraria pílula de verdade.
+    borderRadius: raio.sm,
   },
   textoEmBreve: { fontSize: tipografia.rotuloSecao, fontWeight: '500' },
 });

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { ALVO, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
+import { ALVO, FATOR_REFLOW, raio, TETO_DISPLAY, tipografia, useTema } from '../tema';
 import { ProximoAlarme, rotuloDiaRelativo } from '../utils/formatar';
 
 /**
@@ -12,6 +12,19 @@ import { ProximoAlarme, rotuloDiaRelativo } from '../utils/formatar';
  * Hierarquia da tela: círculo laranja preenchido > texto laranja > texto cinza.
  */
 export type ContaCabecalho = { modo: 'convidado' } | { modo: 'logado'; nome: string };
+
+/**
+ * Geometria da linha do cabeçalho, medida com métrica de fonte real
+ * (600 em `tituloTela`, 500 em `corpoMenor`) numa tela de 320 dp.
+ *
+ * `LARGURA_FIXA` é o que NÃO escala com a fonte: padding 20×2 + gap 4 entre as
+ * ações + pílula "+" 48 + gap 12 entre a coluna esquerda e as ações.
+ * `AVANCO_POR_FONTE` é o que escala: "Alarmes" (110,5 dp) + "Sincronizar"
+ * (76,2 dp) em 1,00×. Somados, dizem a largura mínima para o cabeçalho caber
+ * lado a lado na fonte atual — é a conta que decide o empilhamento.
+ */
+const LARGURA_FIXA = 124;
+const AVANCO_POR_FONTE = 187;
 
 interface CabecalhoAppProps {
   conta: ContaCabecalho;
@@ -29,8 +42,18 @@ export function CabecalhoApp({
   aoSair,
 }: CabecalhoAppProps) {
   const tema = useTema();
-  const { fontScale } = useWindowDimensions();
-  const empilhado = fontScale > FATOR_REFLOW;
+  const { fontScale, width } = useWindowDimensions();
+  // Lado a lado, título e slot crescem JUNTOS com a fonte e a linha não tem
+  // para onde ir. O limiar fixo em `FATOR_REFLOW` (1,3) não protege: com a
+  // métrica real das duas palavras, a linha deixa de caber antes disso.
+  //   largura 320 dp -> cabe até 1,05x   (folga +9,2 dp em 1,00)
+  //   largura 360 dp -> cabe até 1,26x
+  //   largura 393 dp -> cabe até 1,44x
+  // Então o limiar é derivado da largura, não fixo: empilha quando o par
+  // título+slot, na fonte atual, não cabe nos úteis. `FATOR_REFLOW` continua
+  // valendo como piso (telas largas com fonte muito grande também empilham).
+  const empilhado =
+    fontScale > FATOR_REFLOW || width < LARGURA_FIXA + AVANCO_POR_FONTE * fontScale;
 
   const convidado = conta.modo === 'convidado';
 
@@ -48,6 +71,14 @@ export function CabecalhoApp({
         <Text
           accessibilityRole="header"
           style={[styles.titulo, { color: tema.texto }]}
+          // O empilhamento acima já decide a largura da coluna; o teto aqui é a
+          // segunda metade da proteção: em 1,40×+ o cabeçalho está empilhado e
+          // o título tem os 280 dp inteiros, e o teto impede que uma fonte de
+          // 200% leve o display de 28 pt a 56 pt dentro de uma coluna de 280.
+          // Sozinho ele NÃO resolveria o defeito medido: `maxFontSizeMultiplier`
+          // só clampa ACIMA de 1,4, e a faixa que transborda é 1,05×–1,30×, onde
+          // o multiplicador efetivo continua sendo o do sistema.
+          maxFontSizeMultiplier={TETO_DISPLAY}
         >
           Alarmes
         </Text>
@@ -104,6 +135,11 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 14,
     flexDirection: 'row',
+    // `flexWrap` é o que faz o empilhamento EXISTIR: a coluna esquerda vira
+    // `flexBasis: '100%'` e, sem quebra de linha, ela só encolheria de volta em
+    // vez de empurrar as ações para a linha de baixo — o título continuaria
+    // transbordando com o layout "resolvido" no papel.
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,

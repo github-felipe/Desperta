@@ -252,35 +252,42 @@ export default function App() {
     setSessao(nova);
     setAvisoConta('');
 
-    if (enviarQuantos > 0) {
-      const resultado = await enviarParaConta(nova, aoProgredir);
-      setPendentesEnvio(resultado.pendentes);
-      // O sheet fecha sozinho ao terminar — com sucesso (o cabeçalho muda para
-      // o nome + "Sair") ou com pendências (que aparecem na faixa da lista).
-      // Sem "Sincronizado ✓": o app não comemora o que já era o esperado.
-      setSheetAberto(false);
-      if (resultado.pendentes === 0) {
-        // No relogin em que tudo já estava na conta, `enviados` é 0 — anunciar
-        // "Seus 0 alarmes estão na nuvem" seria falso e humilhante. O que o
-        // usuário quer ouvir é quantos dos seus alarmes estão lá: os criados
-        // nesta rodada mais os que já estavam.
-        //
-        // `jaNaConta` conta as cópias carimbadas que o retrato confirmou. Se o
-        // relogin não encontrou nada para confirmar (conta vazia, carimbo
-        // ausente), o total na nuvem é só o que subiu — e um "Seus 0 alarmes
-        // estão na nuvem" aqui seria um anúncio de sucesso vazio, então ele
-        // simplesmente não acontece: o fato de o sheet fechar é a resposta.
-        const naNuvem = resultado.enviados + resultado.jaNaConta;
-        if (naNuvem > 0) {
-          AccessibilityInfo.announceForAccessibility(
-            `Sincronizado. Seus ${naNuvem} ${
-              naNuvem === 1 ? 'alarme está' : 'alarmes estão'
-            } na nuvem.`,
-          );
-        }
+    // O envio NÃO é decidido pelo número do rótulo.
+    //
+    // O rótulo conta só a pendência CERTA para uma conta desconhecida — o que
+    // nasceu no aparelho sem carimbo. Mas `enviarParaConta` trata como pendente
+    // também o que está carimbado com OUTRA conta (troca de conta no mesmo
+    // aparelho) e o carimbo velho que o retrato do servidor não confirma. Com
+    // `if (enviarQuantos > 0)` esses dois casos não subiam: o usuário criava a
+    // conta e os alarmes ficavam presos no aparelho, recuperáveis só pelo
+    // "Tentar de novo" da faixa.
+    //
+    // Então o envio é sempre tentado. Ele é barato quando não há nada a mandar
+    // (um GET do retrato e nenhum POST) e é ele — não o rótulo — que sabe a
+    // verdade sobre o que falta em `nova`. `enviarQuantos` fica só para o sheet
+    // saber se já pode pintar o progresso antes do primeiro POST.
+    const resultado = await enviarParaConta(nova, aoProgredir);
+    setPendentesEnvio(resultado.pendentes);
+    setSheetAberto(false);
+    if (resultado.pendentes === 0) {
+      // No relogin em que tudo já estava na conta, `enviados` é 0 — anunciar
+      // "Seus 0 alarmes estão na nuvem" seria falso e humilhante. O que o
+      // usuário quer ouvir é quantos dos seus alarmes estão lá: os criados
+      // nesta rodada mais os que já estavam.
+      //
+      // `jaNaConta` conta as cópias carimbadas que o retrato confirmou. Se o
+      // relogin não encontrou nada para confirmar (conta vazia, carimbo
+      // ausente), o total na nuvem é só o que subiu — e um "Seus 0 alarmes
+      // estão na nuvem" aqui seria um anúncio de sucesso vazio, então ele
+      // simplesmente não acontece: o fato de o sheet fechar é a resposta.
+      const naNuvem = resultado.enviados + resultado.jaNaConta;
+      if (naNuvem > 0) {
+        AccessibilityInfo.announceForAccessibility(
+          `Sincronizado. Seus ${naNuvem} ${
+            naNuvem === 1 ? 'alarme está' : 'alarmes estão'
+          } na nuvem.`,
+        );
       }
-    } else {
-      setSheetAberto(false);
     }
     // Re-sincroniza a agenda com a lista unificada (remotos + o que ficou
     // local) para nenhum alarme ficar sem trigger depois da troca de fonte.

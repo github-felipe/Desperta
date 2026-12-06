@@ -22,6 +22,7 @@ function rodar(titulo, comando, args, opcoes = {}) {
       cwd: opcoes.cwd ?? raiz,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: opcoes.ambiente ? { ...process.env, ...opcoes.ambiente } : process.env,
     });
     if (saida.trim()) console.log(saida.trim());
     return true;
@@ -95,20 +96,58 @@ ok = rodar('Acessibilidade (steppers, anúncio de erro, Dynamic Type)', 'node', 
 //     de `react-test-renderer`; sem ele a sonda sai com 0 e imprime PULADO —
 //     não vale quebrar a suíte por uma dependência de sonda.
 const buildApp = path.join(saida, 'app');
-process.stdout.write('\n=== Primeiro frame do convidado (sem spinner) ===\n');
+process.stdout.write('\n=== Compilando o App para as sondas de render ===\n');
+let buildOk = false;
 try {
   execFileSync('npx', [
     'tsc', 'App.tsx', '--ignoreConfig', '--outDir', buildApp,
     '--module', 'commonjs', '--target', 'es2022', '--jsx', 'react-jsx',
     '--skipLibCheck', '--esModuleInterop', '--allowSyntheticDefaultImports',
   ], { cwd: raiz, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Os .wav são assets do bundler; o node tentaria interpretá-los como JS.
+  const sons = path.join(buildApp, 'assets', 'sons');
+  fs.mkdirSync(sons, { recursive: true });
+  for (const f of ['padrao.wav', 'bipe.wav', 'suave.wav']) {
+    fs.writeFileSync(path.join(sons, f), '');
+  }
+  buildOk = true;
+} catch (e) {
+  console.error('não foi possível compilar App.tsx para as sondas de render');
+  if (e.stderr) console.error(String(e.stderr).slice(0, 500));
+  ok = false;
+}
+
+if (buildOk) {
   ok = rodar('Primeiro frame do convidado', 'node', [
     'scripts/probe-frame1.cjs', buildApp,
   ]) && ok;
-} catch (e) {
-  console.error('não foi possível compilar App.tsx para a sonda de frame 1');
-  if (e.stderr) console.error(String(e.stderr).slice(0, 500));
-  ok = false;
+
+  // 3e. O rótulo do sheet no relogin, lido no RENDER (card F9). O harness mede
+  //     `contarPendentesPara`, e essa função sempre deu a resposta certa — o
+  //     defeito estava uma camada acima, no componente que escolhia a contagem.
+  ok = rodar('Rótulo do sheet: convidado × relogin', 'node', [
+    'scripts/probe-rotulo-sheet.cjs', buildApp,
+  ]) && ok;
+
+  // 3f. Troca de conta no mesmo aparelho: o rótulo é conservador (não sabe o
+  //     destino), mas o ENVIO não pode depender dele. É a borda que o fix do
+  //     F9 abriu quando o número do rótulo virou portão do upload.
+  ok = rodar('Troca de conta: o envio não depende do rótulo', 'node', [
+    'scripts/probe-conta-trocada.cjs', buildApp,
+  ], { ambiente: { APP_OUT: buildApp } }) && ok;
+
+  // 3g. A janela em que o formulário reaparece no meio do upload (regressão
+  //     C4): o efeito de contagem não pode resetar modo/progresso.
+  for (const atraso of ['300', '1200']) {
+    ok = rodar(`Janela do formulário no upload (POST ${atraso} ms)`, 'node', [
+      'scripts/probe-c4-janela-formulario.cjs', buildApp, atraso,
+    ]) && ok;
+  }
+
+  // 3h. O título do cabeçalho não transborda em nenhuma largura × fonte.
+  ok = rodar('Cabeçalho: título cabe em 320/360/393/412 dp', 'node', [
+    'scripts/probe-cabecalho-reflow.cjs', buildApp,
+  ]) && ok;
 }
 
 // 4. Contraste do tema (WCAG 1.4.3 / 1.4.11), nos dois temas.

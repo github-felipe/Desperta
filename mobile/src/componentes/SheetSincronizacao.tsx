@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { entrar, registrar } from '../api/auth';
-import { contarAlarmesLocais, contarPendentesPara } from '../servicos/alarmesLocal';
+import { contarPendentesPara } from '../servicos/alarmesLocal';
 import { mensagemDe } from '../servicos/http';
 import { Sessao } from '../tipos';
 import { ALVO, raio, tipografia, useTema } from '../tema';
@@ -94,26 +94,42 @@ export function SheetSincronizacao({
   // consome.
   const tituloRef = useRef<ComponentRef<typeof View>>(null);
 
-  // Só conta os locais quando o sheet abre: a contagem é do que existe AGORA e
-  // não pode mudar no meio da digitação.
+  // Dois efeitos, não um: o de reset e o de contagem têm RELÓGIOS diferentes.
   //
-  // `contaAtual` entra na dependência porque o número depende dela: no relogin
-  // o que está carimbado com a conta de destino já está na nuvem e NÃO deve ser
-  // contado. Com `[visivel]` só, o sheet reaberto numa sessão nova continuaria
-  // mostrando a contagem da anterior.
+  // Reset (depende só de `visivel`): a sessão de envio é zerada ao ABRIR o
+  // sheet — volta ao cadastro, limpa erro e progresso da abertura anterior.
+  // Ao FECHAR, só o `carregando` cai (senão a próxima abertura nascia com
+  // spinner); `progresso` NÃO é zerado no fechamento de propósito: zerar ali
+  // repintava o formulário dentro do `Modal` já invisível e fazia uma sonda que
+  // lê a árvore sem olhar `visible` ver "formulário durante o upload" no
+  // instante seguinte ao sucesso.
+  //
+  // Contagem (depende de `visivel` e `contaAtual`): o número muda quando a
+  // conta muda — no relogin o que está carimbado com a conta de destino já
+  // está na nuvem. Ela NÃO pode mexer em `modoCadastro`/`progresso`: fazer isso
+  // no mesmo efeito significava que, ao entrar com alarmes locais, `contaAtual`
+  // virava `u1` no meio do upload, o efeito re-executava e o formulário
+  // reaparecia (quem estava em "Entrar" via o título virar "Criar conta") até o
+  // primeiro `aoProgredir` chegar — a spec §3.7 exige o progresso desde o toque.
   useEffect(() => {
     if (!visivel) {
       setCarregando(false);
-      setErro('');
-      setProgresso(null);
       return;
     }
     setModoCadastro(true);
+    setErro('');
     setProgresso(null);
+  }, [visivel]);
+
+  // Só conta quando o sheet abre ou a conta muda: a contagem é do que existe
+  // AGORA e não pode mudar no meio da digitação.
+  useEffect(() => {
+    if (!visivel) return;
     let ativo = true;
     // Convidado criando a conta NOVA: o rótulo conta o que essa conta vai
-    // receber de FATO — o que ainda não está em NENHUMA conta. Logado:
-    // só o que falta naquela conta.
+    // receber de FATO — o que ainda não está em NENHUMA conta. Logado: só o
+    // que falta naquela conta. `contarPendentesPara(null)` já cobre os dois
+    // casos e é a MESMA função que o harness mede.
     const contagem = contarPendentesPara(contaAtual);
     contagem.then((n) => {
       if (ativo) setQuantosLocais(n);
@@ -160,11 +176,11 @@ export function SheetSincronizacao({
       const sessao = modoCadastro
         ? await registrar(nome.trim(), email.trim(), senha)
         : await entrar(email.trim(), senha);
-      // Com alarmes a enviar, o formulário sai de cena e dá lugar ao progresso;
-      // o card de benefício fica para não haver salto de layout.
-      if (quantosLocais > 0) {
-        setProgresso({ feitos: 0, total: quantosLocais });
-      }
+      // O formulário sai de cena no TOQUE e dá lugar ao progresso — sem esperar
+      // o primeiro POST. Quando o rótulo contou 0 mas o envio ainda tem o que
+      // mandar (alarmes carimbados com outra conta), o total verdadeiro chega
+      // no primeiro `aoProgredir` e substitui este 0.
+      setProgresso({ feitos: 0, total: quantosLocais });
       await aoEntrar(sessao, quantosLocais, (feitos, total) => {
         setProgresso({ feitos, total });
       });
@@ -252,7 +268,7 @@ export function SheetSincronizacao({
               ))}
             </View>
 
-            {progresso ? (
+            {(progresso && progresso.total > 0) ? (
               // Envio em curso: o formulário sai de cena, o card de benefício
               // fica (sem salto de layout). "Fechar" continua ativo — fechar
               // não cancela o envio, o resultado vai para a faixa da lista.

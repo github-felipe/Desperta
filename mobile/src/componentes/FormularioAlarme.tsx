@@ -713,7 +713,7 @@ const styles = StyleSheet.create({
   diaTexto: { fontSize: tipografia.apoio, fontWeight: '600' },
   erro: { fontSize: tipografia.apoio, textAlign: 'center' },
   grupo: {
-    borderRadius: 12,
+    borderRadius: raio.md,
     borderWidth: 1,
     overflow: 'hidden',
   },
@@ -782,7 +782,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   botaoExcluir: {
-    borderRadius: 12,
+    borderRadius: raio.md,
     borderWidth: 1,
     paddingVertical: 14,
     alignItems: 'center',

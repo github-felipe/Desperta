@@ -490,7 +490,12 @@ const styles = StyleSheet.create({
   categoriaTag: { fontSize: tipografia.apoio, fontWeight: '600' },
   subQuestao: { fontSize: tipografia.corpo, marginTop: -6 },
   caixaEquacao: {
-    borderRadius: 14,
+    // Era 14, um degrau que não existe em `raio` (8/12/16/999). Degrau vizinho
+    // para baixo: raio.md (12) é o raio de TODO contêiner com borda do app
+    // (`grupo` do FormularioAlarme, do AdicionarDesafioModal, do
+    // SeletorAudioModal). Corner 2 dp menor num box de 26 dp de padding
+    // vertical, com borda de 1: subsensorial, e some a divergência.
+    borderRadius: raio.md,
     borderWidth: 1,
     paddingVertical: 26,
     paddingHorizontal: 16,
