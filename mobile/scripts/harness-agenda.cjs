@@ -193,6 +193,21 @@ function reset() {
   checar('sync: soneca de alarme excluído é descartada', !AGENDADAS.has(idOrfa));
   checar('sync: ... e nenhum trigger de alarme sobra', AGENDADAS.size === 0, `n=${AGENDADAS.size}`);
 
+  // Alarme apenas DESLIGADO: a soneca fica. O usuário já recebeu a promessa de
+  // ser acordado de novo, e no iOS o trigger de soneca nunca foi cancelado por
+  // toggle — cancelar só no Android seria divergência entre plataformas.
+  reset();
+  await agenda.sincronizarAgendaLocal([alarme()]);
+  await agenda.agendarSonecaLocal(alarme(), 5);
+  const idPendente = [...AGENDADAS.entries()].find(
+    ([, v]) => v.content.title.startsWith('Soneca'),
+  )[0];
+  await agenda.sincronizarAgendaLocal([alarme({ ativo: false })]);
+  checar('sync: desligar o alarme preserva a soneca pendente (mesma regra nas duas plataformas)',
+    AGENDADAS.has(idPendente));
+  checar('sync: ... e os triggers do alarme desligado saem',
+    ![...AGENDADAS.values()].some((v) => v.content.data?.tipo === 'alarme'));
+
   // Sonegar de novo dispensa a soneca anterior (não podem tocar duas).
   reset();
   await agenda.sincronizarAgendaLocal([alarme()]);

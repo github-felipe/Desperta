@@ -586,14 +586,20 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<Resulta
   // Remove só o que ficou para trás, depois que o novo conjunto foi agendado.
   await cancelarIds([...idsAnteriores].filter((id) => !novosIds.has(id)));
 
-  // Sonecas: sobrevivem intactas enquanto o alarme existir e estiver ativo.
-  // Soneca órfã (alarme excluído ou desligado) é descartada — senão um toque
-  // pendente de um alarme que não existe mais acordaria o usuário.
+  // Sonecas: só morrem quando o alarme DEIXA DE EXISTIR (excluído, ou seja,
+  // fora da lista que a API devolve).
+  //
+  // Deliberadamente NÃO se checa `ativo` aqui. No iOS o trigger de soneca já é
+  // consumido ao tocar, então "desligar o alarme" nunca cancelou soneca por lá;
+  // fazer isso só no Android seria comportamento divergente entre plataformas.
+  // E o usuário já recebeu a promessa de ser acordado de novo — o alarme estar
+  // desligado na lista não a revoga. Quem dispensa a soneca é o ciclo dela:
+  // tocar, sonegar de novo, desligar no desafio (`cancelarSonecasDoAlarme`) ou
+  // sair da conta (`cancelarTodaAgendaLocal`).
   const sonecas: RegistroPorAlarme = { ...registroAnterior.sonecas };
   const porId = new Map(alarmes.map((a) => [a.id, a]));
   for (const [alarmeId, ids] of Object.entries(sonecas)) {
-    const dono = porId.get(alarmeId);
-    if (!dono || !dono.ativo || dono.excluido) {
+    if (!porId.has(alarmeId)) {
       await cancelarIds(ids);
       delete sonecas[alarmeId];
     }
