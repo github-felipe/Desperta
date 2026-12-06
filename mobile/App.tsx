@@ -189,18 +189,23 @@ export default function App() {
     setPendentesEnvio(resultado.pendentes);
   }
 
-  async function entrou(nova: Sessao, enviarQuantos: number) {
+  async function entrou(
+    nova: Sessao,
+    enviarQuantos: number,
+    aoProgredir?: (feitos: number, total: number) => void,
+  ) {
     await salvarSessao(JSON.stringify(nova));
     sessaoInvalidada.current = false;
     setSessao(nova);
-    setSheetAberto(false);
     setAvisoConta('');
 
     if (enviarQuantos > 0) {
-      const resultado = await enviarParaConta(nova, () => {
-        // O progresso por item é do sheet; fechado, o resultado vem pela faixa.
-      });
+      const resultado = await enviarParaConta(nova, aoProgredir);
       setPendentesEnvio(resultado.pendentes);
+      // O sheet fecha sozinho ao terminar — com sucesso (o cabeçalho muda para
+      // o nome + "Sair") ou com pendências (que aparecem na faixa da lista).
+      // Sem "Sincronizado ✓": o app não comemora o que já era o esperado.
+      setSheetAberto(false);
       if (resultado.pendentes === 0) {
         AccessibilityInfo.announceForAccessibility(
           `Sincronizado. Seus ${resultado.enviados} ${
@@ -208,6 +213,8 @@ export default function App() {
           } na nuvem.`,
         );
       }
+    } else {
+      setSheetAberto(false);
     }
     // Re-sincroniza a agenda com a lista unificada (remotos + o que ficou
     // local) para nenhum alarme ficar sem trigger depois da troca de fonte.

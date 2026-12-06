@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   AccessibilityInfo,
+  ActivityIndicator,
   findNodeHandle,
   KeyboardAvoidingView,
   Modal,
@@ -42,8 +43,16 @@ interface SheetSincronizacaoProps {
   visivel: boolean;
   /** Quantos alarmes locais serão enviados ao entrar; 0 esconde a contagem. */
   aoFechar: () => void;
-  /** Recebe a sessão nova e a contagem de alarmes que devem subir. */
-  aoEntrar: (sessao: Sessao, enviarQuantos: number) => Promise<void>;
+  /**
+   * Recebe a sessão nova, quantos alarmes devem subir e um repórter de
+   * progresso. O `aoProgredir` existe para o upload NÃO ser silencioso: a spec
+   * exige "{feitos} de {total}" enquanto os dados saem do aparelho.
+   */
+  aoEntrar: (
+    sessao: Sessao,
+    enviarQuantos: number,
+    aoProgredir: (feitos: number, total: number) => void,
+  ) => Promise<void>;
 }
 
 const BENEFICIOS: { icone: keyof typeof Ionicons.glyphMap; texto: string }[] = [
@@ -65,6 +74,8 @@ export function SheetSincronizacao({
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState('');
   const [quantosLocais, setQuantosLocais] = useState(0);
+  /** `null` = não está enviando. `{feitos,total}` = envio em curso. */
+  const [progresso, setProgresso] = useState<{ feitos: number; total: number } | null>(null);
   const nomeRef = useRef<TextInputInstance>(null);
   const emailRef = useRef<TextInputInstance>(null);
   const senhaRef = useRef<TextInputInstance>(null);
@@ -79,9 +90,11 @@ export function SheetSincronizacao({
     if (!visivel) {
       setCarregando(false);
       setErro('');
+      setProgresso(null);
       return;
     }
     setModoCadastro(true);
+    setProgresso(null);
     let ativo = true;
     contarAlarmesLocais().then((n) => {
       if (ativo) setQuantosLocais(n);
@@ -128,8 +141,16 @@ export function SheetSincronizacao({
       const sessao = modoCadastro
         ? await registrar(nome.trim(), email.trim(), senha)
         : await entrar(email.trim(), senha);
-      await aoEntrar(sessao, quantosLocais);
+      // Com alarmes a enviar, o formulário sai de cena e dá lugar ao progresso;
+      // o card de benefício fica para não haver salto de layout.
+      if (quantosLocais > 0) {
+        setProgresso({ feitos: 0, total: quantosLocais });
+      }
+      await aoEntrar(sessao, quantosLocais, (feitos, total) => {
+        setProgresso({ feitos, total });
+      });
     } catch (e) {
+      setProgresso(null);
       const mensagem = mensagemDe(e);
       setErro(mensagem);
       await anunciar(mensagem);
@@ -212,86 +233,103 @@ export function SheetSincronizacao({
               ))}
             </View>
 
-            <Text
-              accessibilityRole="header"
-              style={[styles.tituloFormulario, { color: tema.texto }]}
-            >
-              {modoCadastro ? 'Criar conta' : 'Entrar'}
-            </Text>
+            {progresso ? (
+              // Envio em curso: o formulário sai de cena, o card de benefício
+              // fica (sem salto de layout). "Fechar" continua ativo — fechar
+              // não cancela o envio, o resultado vai para a faixa da lista.
+              <View style={styles.progresso}>
+                <ActivityIndicator color={tema.acento} />
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={[styles.textoProgresso, { color: tema.textoSecundario }]}
+                >
+                  {`Enviando ${progresso.feitos} de ${progresso.total}…`}
+                </Text>
+              </View>
+            ) : (
+              <>
+                <Text
+                  accessibilityRole="header"
+                  style={[styles.tituloFormulario, { color: tema.texto }]}
+                >
+                  {modoCadastro ? 'Criar conta' : 'Entrar'}
+                </Text>
 
-            <View style={styles.campos}>
-              {modoCadastro ? (
-                <Campo
-                  ref={nomeRef}
-                  rotulo="Nome"
-                  value={nome}
-                  onChangeText={setNome}
-                  placeholder="Seu nome"
-                  autoComplete="name"
-                  textContentType="name"
-                  returnKeyType="next"
-                  onSubmitEditing={() => emailRef.current?.focus()}
-                />
-              ) : null}
+                <View style={styles.campos}>
+                  {modoCadastro ? (
+                    <Campo
+                      ref={nomeRef}
+                      rotulo="Nome"
+                      value={nome}
+                      onChangeText={setNome}
+                      placeholder="Seu nome"
+                      autoComplete="name"
+                      textContentType="name"
+                      returnKeyType="next"
+                      onSubmitEditing={() => emailRef.current?.focus()}
+                    />
+                  ) : null}
 
-              <Campo
-                ref={emailRef}
-                rotulo="E-mail"
-                value={email}
-                onChangeText={setEmail}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="email-address"
-                autoComplete="email"
-                textContentType="emailAddress"
-                returnKeyType="next"
-                onSubmitEditing={() => senhaRef.current?.focus()}
-                placeholder="voce@exemplo.com"
-              />
+                  <Campo
+                    ref={emailRef}
+                    rotulo="E-mail"
+                    value={email}
+                    onChangeText={setEmail}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="email-address"
+                    autoComplete="email"
+                    textContentType="emailAddress"
+                    returnKeyType="next"
+                    onSubmitEditing={() => senhaRef.current?.focus()}
+                    placeholder="voce@exemplo.com"
+                  />
 
-              <Campo
-                ref={senhaRef}
-                rotulo="Senha"
-                value={senha}
-                onChangeText={setSenha}
-                secureTextEntry
-                autoComplete={modoCadastro ? 'new-password' : 'current-password'}
-                textContentType={modoCadastro ? 'newPassword' : 'password'}
-                returnKeyType="go"
-                onSubmitEditing={enviar}
-                placeholder="Mínimo 6 caracteres"
-              />
-            </View>
+                  <Campo
+                    ref={senhaRef}
+                    rotulo="Senha"
+                    value={senha}
+                    onChangeText={setSenha}
+                    secureTextEntry
+                    autoComplete={modoCadastro ? 'new-password' : 'current-password'}
+                    textContentType={modoCadastro ? 'newPassword' : 'password'}
+                    returnKeyType="go"
+                    onSubmitEditing={enviar}
+                    placeholder="Mínimo 6 caracteres"
+                  />
+                </View>
 
-            {erro ? (
-              <Text
-                accessibilityRole="alert"
-                accessibilityLiveRegion="polite"
-                style={[styles.erro, { color: tema.perigoTexto }]}
-              >
-                {erro}
-              </Text>
-            ) : null}
+                {erro ? (
+                  <Text
+                    accessibilityRole="alert"
+                    accessibilityLiveRegion="polite"
+                    style={[styles.erro, { color: tema.perigoTexto }]}
+                  >
+                    {erro}
+                  </Text>
+                ) : null}
 
-            <View style={styles.espacoBotao}>
-              <Botao rotulo={rotuloPrimario} aoTocar={enviar} carregando={carregando} />
-            </View>
+                <View style={styles.espacoBotao}>
+                  <Botao rotulo={rotuloPrimario} aoTocar={enviar} carregando={carregando} />
+                </View>
 
-            <Pressable
-              onPress={() => {
-                setModoCadastro(!modoCadastro);
-                setErro('');
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={
-                modoCadastro ? 'Já tem uma conta? Entrar' : 'Não tem conta? Criar uma agora'
-              }
-              style={({ pressed }) => [styles.alternar, { opacity: pressed ? 0.6 : 1 }]}
-            >
-              <Text style={[styles.alternarTexto, { color: tema.textoSecundario }]}>
-                {modoCadastro ? 'Já tem uma conta? Entrar' : 'Não tem conta? Criar uma agora'}
-              </Text>
-            </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setModoCadastro(!modoCadastro);
+                    setErro('');
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    modoCadastro ? 'Já tem uma conta? Entrar' : 'Não tem conta? Criar uma agora'
+                  }
+                  style={({ pressed }) => [styles.alternar, { opacity: pressed ? 0.6 : 1 }]}
+                >
+                  <Text style={[styles.alternarTexto, { color: tema.textoSecundario }]}>
+                    {modoCadastro ? 'Já tem uma conta? Entrar' : 'Não tem conta? Criar uma agora'}
+                  </Text>
+                </Pressable>
+              </>
+            )}
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -358,6 +396,8 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   campos: { gap: 14 },
+  progresso: { alignItems: 'center', marginTop: 24, gap: 10 },
+  textoProgresso: { fontSize: tipografia.apoio, textAlign: 'center' },
   erro: {
     fontSize: tipografia.apoio,
     textAlign: 'center',
