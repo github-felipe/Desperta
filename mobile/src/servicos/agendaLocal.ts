@@ -23,15 +23,29 @@ const TIPO_ALARME = 'alarme';
 const TIPO_SONECA = 'soneca';
 
 /**
- * Teto de notificações pendentes.
+ * Orçamento de triggers deste app.
  *
- * O iOS mantém no máximo 64 notificações locais agendadas e **descarta o
- * excedente em silêncio** — sem erro, sem log. O backend aceita 30 alarmes e um
- * alarme de 7 dias consome 7 triggers (30 × 7 = 210), então sem orçamento o
- * excedente simplesmente não toca. Ficamos abaixo do limite para deixar espaço
- * às sonecas, que também são notificações locais.
+ * O iOS mantém no máximo **64 notificações locais pendentes** e descarta o
+ * excedente em silêncio (sem erro nem log). O limite é **por trigger**, não por
+ * alarme: um alarme de 7 dias consome 7. O backend aceita 30 alarmes, então
+ * 30 × 7 = 210 triggers — mais de 3× o teto.
+ *
+ * Política (não é corte guloso pela ordem da API, que deixava os últimos
+ * alarmes da lista completamente mudos):
+ *   1. cada alarme ativo recebe a sua **próxima** ocorrência — nenhum alarme
+ *      fica sem nenhum trigger por causa de um vizinho que usa 7 dias;
+ *   2. o que sobra do orçamento é distribuído pela ordem global de "toca
+ *      primeiro", não por alarme — assim os 7 dias de quem toca cedo não
+ *      consomem o espaço de quem toca tarde.
+ * Os triggers `WEEKLY` se repetem sozinhos, então a agenda não depende de o app
+ * abrir para se renovar: é isso que permite um orçamento fixo sem janela
+ * deslizante em JS (que precisaria de background task e não é confiável).
  */
 const LIMITE_NOTIFICACOES = 56;
+/** Fatia do teto de 64 do iOS reservada às sonecas, que também são triggers. */
+const RESERVA_SONECAS = 8;
+/** Re-tentativas por trigger antes de contar falha. */
+const TENTATIVAS = 2;
 
 /**
  * Prazo máximo de espera pelo retorno da tela de "Alarmes e lembretes".
@@ -50,6 +64,17 @@ const WEEKDAY_MAP: Record<DiaSemana, number> = {
   qui: 5,
   sex: 6,
   sab: 7,
+};
+
+/** 0 = Domingo ... 6 = Sábado (`Date.getDay`) */
+const DIA_JS: Record<DiaSemana, number> = {
+  dom: 0,
+  seg: 1,
+  ter: 2,
+  qua: 3,
+  qui: 4,
+  sex: 5,
+  sab: 6,
 };
 
 if (Platform.OS !== 'web') {
@@ -281,6 +306,28 @@ async function entregaDeAlarme(): Promise<Entrega> {
   return (await estadoAlarmeExato()) === 'concedido' ? 'alarmClock' : 'bestEffort';
 }
 
+/** Próxima vez que este dia da semana toca neste horário (hoje conta). */
+function proximaOcorrenciaDoDia(
+  dia: DiaSemana,
+  hour: number,
+  minute: number,
+  referencia = new Date(),
+): Date {
+  for (let adiante = 0; adiante <= 7; adiante++) {
+    const candidato = new Date(referencia);
+    candidato.setDate(candidato.getDate() + adiante);
+    candidato.setHours(hour, minute, 0, 0);
+    if (candidato > referencia && candidato.getDay() === DIA_JS[dia]) {
+      return candidato;
+    }
+  }
+  // Inalcançável com dia válido; o fallback mantém a ordenação sã.
+  const fallback = new Date(referencia);
+  fallback.setDate(fallback.getDate() + 7);
+  fallback.setHours(hour, minute, 0, 0);
+  return fallback;
+}
+
 /** Triggers deste app que o sistema ainda tem pendentes, com o tipo. */
 async function pendentesNoSistema(): Promise<Array<{ id: string; soneca: boolean }>> {
   try {
@@ -302,6 +349,121 @@ async function pendentesNoSistema(): Promise<Array<{ id: string; soneca: boolean
     // Sem leitura da agenda do sistema: o registro local basta.
     return [];
   }
+}
+
+export interface Candidato {
+  alarme: Alarme;
+  quando: Date;
+  trigger: Notifications.NotificationTriggerInput;
+}
+
+/**
+ * Decide QUAIS triggers cabem no orçamento. Função pura, separada do agendamento
+ * para ser exercitável sem nativo — a política é a parte difícil.
+ *
+ * Devolve também o que ficou de fora (`cortados`) e quais alarmes perderam
+ * ocorrência (`limitados`), porque a tela precisa avisar em vez de mostrar a
+ * lista inteira como se estivesse tudo agendado.
+ */
+export function planejarTriggers(
+  alarmes: Alarme[],
+  entrega: Entrega,
+  referencia = new Date(),
+): { escolhidos: Candidato[]; cortados: Candidato[]; limitados: Set<string> } {
+  const ativos = alarmes
+    .filter((a) => a.ativo && !a.excluido)
+    .map((alarme) => ({ alarme, candidatos: candidatosDoAlarme(alarme, entrega, referencia) }));
+
+  const execucoes: Candidato[] = [];
+
+  // Passada 1 — garantia: cada alarme ativo, na ordem de quem toca primeiro,
+  // recebe a sua próxima ocorrência.
+  const ordenados = ativos
+    .filter((x) => x.candidatos.length > 0)
+    .sort((a, b) => a.candidatos[0].quando.getTime() - b.candidatos[0].quando.getTime());
+
+  const escolhidos: Candidato[] = [];
+  const excedentes: Candidato[] = [];
+  for (const { candidatos } of ordenados) {
+    if (escolhidos.length < LIMITE_NOTIFICACOES) {
+      escolhidos.push(candidatos[0]);
+      execucoes.push(...candidatos.slice(1));
+    } else {
+      // Orçamento acabou na passada 1: o resto (inclusive a primeira ocorrência
+      // deste alarme) tem de entrar em `cortados`, senão o alarme desapareceria
+      // sem aviso — exatamente o silêncio que este bug pedia para eliminar.
+      excedentes.push(...candidatos);
+    }
+  }
+
+  // Passada 2 — o resto do orçamento vai para as ocorrências mais próximas,
+  // independentemente do alarme de origem.
+  execucoes.sort((a, b) => a.quando.getTime() - b.quando.getTime());
+  const espaco = Math.max(0, LIMITE_NOTIFICACOES - escolhidos.length);
+  escolhidos.push(...execucoes.slice(0, espaco));
+  const cortados = [...execucoes.slice(espaco), ...excedentes];
+
+  const limitados = new Set<string>(cortados.map((c) => c.alarme.id));
+  // Alarme sem nenhuma ocorrência válida (horário/dia inválido) também fica
+  // mudo: entra no aviso, senão a UI mentiria "agendado".
+  for (const { alarme, candidatos } of ativos) {
+    if (candidatos.length === 0) {
+      limitados.add(alarme.id);
+    }
+  }
+
+  return { escolhidos, cortados, limitados };
+}
+
+/**
+ * Triggers candidatos de um alarme, ordenados por quando tocam.
+ * `dias_semana` é deduplicado: um dia repetido no payload da API criaria dois
+ * triggers idênticos e queimaria orçamento à toa.
+ */
+function candidatosDoAlarme(
+  alarme: Alarme,
+  entrega: Entrega,
+  referencia = new Date(),
+): Candidato[] {
+  const [hStr, mStr] = alarme.horario.split(':');
+  const hour = Number(hStr);
+  const minute = Number(mStr);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) {
+    return [];
+  }
+
+  const dias = Array.from(new Set(alarme.dias_semana));
+
+  if (dias.length === 0) {
+    const quando = proximaDataUnica(alarme.horario, referencia);
+    return [
+      {
+        alarme,
+        quando,
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: quando,
+          channelId: CANAL_ID,
+          delivery: entrega,
+        },
+      },
+    ];
+  }
+
+  return dias
+    .map((dia) => ({
+      alarme,
+      quando: proximaOcorrenciaDoDia(dia, hour, minute, referencia),
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+        weekday: WEEKDAY_MAP[dia],
+        hour,
+        minute,
+        channelId: CANAL_ID,
+        delivery: entrega,
+      } as Notifications.NotificationTriggerInput,
+    }))
+    .sort((a, b) => a.quando.getTime() - b.quando.getTime());
 }
 
 /**
@@ -335,73 +497,29 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
     }
   }
 
-  const registro: RegistroPorAlarme = {};
-
-  // Ordena por quem dispara primeiro: se o orçamento estourar, o critério de
-  // corte é "o que toca mais longe", não a ordem arbitrária da lista da API.
-  const ativos = alarmes
-    .filter((a) => a.ativo && !a.excluido)
-    .map((a) => ({ alarme: a, proximo: proximoDisparo(a) }))
-    .filter((x): x is { alarme: Alarme; proximo: Date } => x.proximo !== null)
-    .sort((a, b) => a.proximo.getTime() - b.proximo.getTime());
-
-  let usados = 0;
-  let cortados = 0;
+  const plano = planejarTriggers(alarmes, entrega);
+  const idsPorAlarme: RegistroPorAlarme = {};
   const novosIds = new Set<string>();
+  let falhas = 0;
 
-  for (const { alarme } of ativos) {
-    const [hStr, mStr] = alarme.horario.split(':');
-    const hour = Number(hStr);
-    const minute = Number(mStr);
-    const content = conteudoDoAlarme(alarme);
-    const ids: string[] = [];
-
-    // Dias repetidos no payload da API criariam dois triggers idênticos e
-    // queimariam orçamento à toa.
-    const dias = Array.from(new Set(alarme.dias_semana));
-
-    if (dias.length === 0) {
-      if (usados >= LIMITE_NOTIFICACOES) {
-        cortados++;
-        continue;
-      }
-      const id = await Notifications.scheduleNotificationAsync({
-        content,
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: proximaDataUnica(alarme.horario),
-          channelId: CANAL_ID,
-          delivery: entrega,
-        },
-      });
-      ids.push(id);
-      novosIds.add(id);
-      usados++;
-    } else {
-      for (const dia of dias) {
-        if (usados >= LIMITE_NOTIFICACOES) {
-          cortados++;
-          break;
-        }
-        const id = await Notifications.scheduleNotificationAsync({
-          content,
-          trigger: {
-            type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
-            weekday: WEEKDAY_MAP[dia],
-            hour,
-            minute,
-            channelId: CANAL_ID,
-            delivery: entrega,
-          },
+  for (const candidato of plano.escolhidos) {
+    let id: string | null = null;
+    for (let tentativa = 0; tentativa < TENTATIVAS && id === null; tentativa++) {
+      try {
+        id = await Notifications.scheduleNotificationAsync({
+          content: conteudoDoAlarme(candidato.alarme),
+          trigger: candidato.trigger,
         });
-        ids.push(id);
-        novosIds.add(id);
-        usados++;
+      } catch {
+        id = null;
       }
     }
-
-    if (ids.length > 0) {
-      registro[alarme.id] = ids;
+    if (id) {
+      novosIds.add(id);
+      (idsPorAlarme[candidato.alarme.id] ??= []).push(id);
+    } else {
+      falhas += 1;
+      plano.limitados.add(candidato.alarme.id);
     }
   }
 
@@ -421,17 +539,17 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
     }
   }
 
-  if (cortados > 0) {
+  if (plano.cortados.length > 0 || falhas > 0) {
     // Sem aviso o usuário acha que o alarme está agendado e ele simplesmente
     // não toca. O teto é do sistema operacional, não uma escolha do app.
     console.warn(
-      `[agendaLocal] ${cortados} notificação(ões) não agendada(s): teto de ${LIMITE_NOTIFICACOES} ` +
-        'atingido (o iOS descarta o excedente em silêncio). Reduza a quantidade de alarmes ' +
-        'ou de dias por alarme.',
+      `[agendaLocal] ${plano.cortados.length + falhas} ocorrência(s) sem trigger: ` +
+        `orçamento de ${LIMITE_NOTIFICACOES} triggers (de ${LIMITE_NOTIFICACOES + RESERVA_SONECAS} do iOS) ` +
+        `e ${falhas} falha(s) de agendamento.`,
     );
   }
 
-  await gravarRegistro({ alarmes: registro, sonecas });
+  await gravarRegistro({ alarmes: idsPorAlarme, sonecas });
 }
 
 /**

@@ -103,6 +103,34 @@ Settings, não um prompt. Duas armadilhas do SDK cobertas: sem a declaração no
 manifesto a chamada rejeita; e se o usuário **revogar** na tela, o Android
 reinicia o app e a Promise nunca resolve, então a espera tem prazo (20 s).
 
+### Orçamento de triggers: o teto de 64 do iOS
+
+O iOS guarda no máximo **64 notificações locais pendentes** e descarta o
+excedente em silêncio. O limite é **por trigger, não por alarme**: um alarme de
+7 dias consome 7. O backend aceita 30 alarmes → 30 × 7 = **210**, mais de 3× o
+teto. Sem política, o excedente simplesmente não toca.
+
+Política implementada (`planejarTriggers`, função pura):
+
+| Etapa | Regra | Por quê |
+| :--- | :--- | :--- |
+| 1 | cada alarme ativo recebe a **sua próxima** ocorrência | nenhum alarme fica mudo por causa de um vizinho que usa 7 dias |
+| 2 | o resto do orçamento vai para as ocorrências mais próximas, globalmente | os 7 dias de quem toca cedo não engolem o espaço de quem toca tarde |
+| limite | **56** triggers (+ **8** reservados às sonecas) | abaixo dos 64, com margem para sonecas pendentes |
+
+Escolhemos orçamento fixo em vez de janela deslizante porque os triggers
+`WEEKLY`/`DATE` se repetem sozinhos: a agenda não depende de o app abrir para se
+renovar, e uma janela em JS precisaria de background task — que o iOS não
+garante. O preço: com mais de 30 alarmes de 7 dias, **cada alarme toca na
+próxima ocorrência**, mas as ocorrências seguintes são parcialmente cortadas.
+Isso é reportado (`cortados`, `alarmesIncompletos`) e a tela avisa com o número
+exato de dias sem cobertura.
+
+Números medidos no harness: 30 alarmes × 7 dias → 56 triggers, **0 alarmes
+mudos**, 154 ocorrências cortadas (26 alarmes com 2 toques agendados, 4 com 1).
+Na árvore anterior o mesmo cenário deixava **22 dos 30 alarmes sem nenhum
+trigger**.
+
 ## Verificação
 
 ```bash

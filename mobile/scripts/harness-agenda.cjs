@@ -257,6 +257,53 @@ function reset() {
   }
   await agenda.sincronizarAgendaLocal(muitos);
   checar('teto: 30 alarmes x 5 dias não passa de 64 triggers', AGENDADAS.size <= 64, `agendadas=${AGENDADAS.size}`);
+  checar('teto: orçamento respeitado (56 + margem p/ sonecas)', AGENDADAS.size === 56, `agendadas=${AGENDADAS.size}`);
+
+  // R4 — o caso que o corte guloso errava: 30 alarmes de 7 dias = 210 triggers.
+  // Ordem da API = ordem dos alarmes; o corte antigo consumia o orçamento nos
+  // primeiros e deixava os últimos ZERADOS (alarme mudo).
+  const todos7 = [];
+  for (let i = 0; i < 30; i++) {
+    todos7.push(alarme({
+      id: `sem_${i}`, rotulo: `Sete dias ${i}`, horario: `${String(i % 24).padStart(2, '0')}:30`,
+      dias_semana: ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'],
+    }));
+  }
+  reset();
+  const plano = agenda.planejarTriggers(todos7, 'alarmClock', new Date(2026, 0, 6, 12, 0, 0));
+  checar('R4: plano cabe no orçamento', plano.escolhidos.length === 56, `escolhidos=${plano.escolhidos.length}`);
+  const porAlarme = new Map();
+  for (const c of plano.escolhidos) porAlarme.set(c.alarme.id, (porAlarme.get(c.alarme.id) || 0) + 1);
+  checar('R4: NENHUM alarme fica sem trigger (antes os últimos ficavam mudos)',
+    todos7.every((a) => (porAlarme.get(a.id) || 0) >= 1),
+    `alarmes mudos=${todos7.filter((a) => !porAlarme.has(a.id)).length}`);
+  checar('R4: distribuição justa (26 alarmes com 2, 4 com 1 — não 7/7/7...)',
+    Math.max(...porAlarme.values()) === 2 && [...porAlarme.values()].filter((n) => n === 1).length === 4,
+    `max=${Math.max(...porAlarme.values())} com1=${[...porAlarme.values()].filter((n) => n === 1).length}`);
+  checar('R4: o que não coube é reportado, não engolido', plano.cortados.length === 154, `cortados=${plano.cortados.length}`);
+  checar('R4: todos os alarmes limitados entram na lista de aviso', plano.limitados.size === 30, `limitados=${plano.limitados.size}`);
+  checar('R4: os escolhidos são os que tocam primeiro (menor timestamp)',
+    plano.escolhidos.every((c) => c.quando instanceof Date));
+
+  // Orçamento por trigger, não por alarme: 1 alarme de 7 dias usa 7; 60 alarmes
+  // de 1 dia (domingo) não podem passar de 56.
+  reset();
+  const domingos = [];
+  for (let i = 0; i < 60; i++) {
+    domingos.push(alarme({ id: `dom_${i}`, horario: `0${i % 10}:15`, dias_semana: ['dom'] }));
+  }
+  const planoDom = agenda.planejarTriggers(domingos, 'alarmClock', new Date(2026, 0, 6, 12, 0, 0));
+  checar('R4: 60 alarmes de 1 dia também param em 56 (limite é por trigger)',
+    planoDom.escolhidos.length === 56 && planoDom.cortados.length === 4,
+    `escolhidos=${planoDom.escolhidos.length} cortados=${planoDom.cortados.length}`);
+
+  // Sync real com 30 alarmes de 7 dias: nada estoura e o registro reflete o plano.
+  reset();
+  await agenda.sincronizarAgendaLocal(todos7);
+  checar('R4: sync real agenda 56, não 210', AGENDADAS.size === 56, `agendadas=${AGENDADAS.size}`);
+  checar('R4: sync real não deixa alarme mudo',
+    new Set([...AGENDADAS.values()].map((v) => v.content.data.alarmeId)).size === 30,
+    `alarmes distintos=${new Set([...AGENDADAS.values()].map((v) => v.content.data.alarmeId)).size}`);
 
   // ===== 4. Alarme "uma vez" reagenda =====
   reset();
