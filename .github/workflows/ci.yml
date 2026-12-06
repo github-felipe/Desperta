@@ -1,0 +1,146 @@
+name: CI
+
+# Portão de testes automáticos do Desperta.
+#
+# Dois trabalhos independentes, porque falham por motivos diferentes:
+#   backend — Go puro; roda os testes de contrato, idempotência e limite.
+#   mobile  — TypeScript + as sondas de comportamento do app (um app de
+#             despertador é testável sem aparelho: as sondas leem o código
+#             compilado e medem o efeito, não o texto).
+#
+# O que NÃO roda aqui, de propósito: `expo prebuild` e qualquer build nativo.
+# Gradle sozinho passa de 1 GB de RSS e derruba runners pequenos — a etapa que
+# depende dele (`res/raw`) é opt-in (`npm run verificar:prebuild`) e fica para
+# um runner com memória, num job separado e manual.
+
+on:
+  push:
+    branches: [main, "frota/**"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: gofmt
+        run: |
+          fora=$(gofmt -l .)
+          if [ -n "$fora" ]; then
+            echo "Arquivos sem gofmt:"
+            echo "$fora"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build
+        run: go build ./...
+
+      - name: go test (race)
+        run: go test -race -count=1 ./...
+
+      - name: go test contra DynamoDB Local
+        # Os testes de idempotência e o de integração só rodam com DDB_ENDPOINT;
+        # sem ele o próprio teste faz t.Skip. Aqui subimos o DynamoDB Local em
+        # container para exercitar o driver de produção — o defeito histórico
+        # ("o fix passou no FileStore e quebrou no DynamoDB") não seria pego
+        # rodando só o driver de arquivo.
+        run: |
+          docker run -d --name ddb -p 8009:8000 amazon/dynamodb-local
+          for i in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/8009) 2>/dev/null; then echo "DynamoDB Local pronto"; break; fi
+            sleep 1
+          done
+          DDB_ENDPOINT=http://localhost:8009 go test -count=1 ./internal/repository/ -run 'DynamoDB|Idempotencia' -v
+
+  mobile:
+    name: Mobile (TypeScript + sondas)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: TypeScript
+        run: npx tsc --noEmit
+
+      - name: Gate do projeto (sondas de comportamento)
+        # `npm run verificar` cobre: gerador de desafios (resposta sempre
+        # inteira), agenda local, modo convidado, primeiro frame, contraste
+        # WCAG, acessibilidade, permissões do manifesto e — desde o B1-F — o
+        # despertador por comportamento.
+        #
+        # O passo de `res/raw` aparece como PULADO e o rodapé diz "VERDE
+        # PARCIAL": ele exige `expo prebuild`. Neste runner isso é uma etapa
+        # pulada de propósito (ver o job `prebuild`, manual).
+        #
+        # O gate escreve o relatório num diretório temporário; redirecionamos
+        # com TMPDIR para o artefato ser coletável quando falha.
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/relatorio-gate"
+          TMPDIR="$GITHUB_WORKSPACE/relatorio-gate" npm run verificar
+
+      - name: Guardar o relatório do gate
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relatorio-gate
+          path: relatorio-gate/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Manual, num runner com memória. Nunca no `push`, para não queimar minutos
+  # de CI nem derrubar o job por OOM.
+  prebuild:
+    name: Prebuild + res/raw (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Prebuild + prova de res/raw
+        run: npm run verificar:prebuild
