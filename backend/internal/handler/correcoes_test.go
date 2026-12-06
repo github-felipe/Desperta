@@ -43,57 +43,75 @@ func extrairIDAlarme(t *testing.T, rr *httptest.ResponseRecorder) string {
 // TestLimiteAlarmesNaoEhBypassavelPorCorrida pina o bug 01: com 29 alarmes,
 // criacoes concorrentes nao podem gravar alem de 30. A checagem e a gravacao
 // acontecem sob o mesmo lock no store (CriarAlarmeComLimite).
+//
+// **5 rodadas x 32 concorrentes, usuario novo por rodada.** Uma unica rodada com
+// 12 goroutines e mais sujeita a passar verde por sorte de escalonamento — e foi
+// exatamente essa a regressao: ao consolidar os bracos, o conjunto que FICOU era
+// o mais fraco (1x12) e o descartado (5x32) era o que mais apertava o eixo que o
+// teste existe para pinar. Rodadas multiplas tambem cobrem um estado sujo que a
+// primeira rodada esconde: contador que nao foi decrementado, vaga vazando.
 func TestLimiteAlarmesNaoEhBypassavelPorCorrida(t *testing.T) {
 	srv := novoServidorTeste(t)
-	token := registrarUsuario(t, srv, "Corrida", "corrida@teste.com", "segredo123")
 
-	for i := 0; i < 29; i++ {
-		rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token, corpoAlarmeMinimo("06:30"))
-		if rr.Code != http.StatusCreated {
-			t.Fatalf("criacao %d esperava 201, recebeu %d: %s", i+1, rr.Code, rr.Body.String())
-		}
-	}
-
-	const concorrentes = 12
-	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		criados  int
-		recusado int
+	const (
+		rodadas      = 5
+		concorrentes = 32
 	)
-	for i := 0; i < concorrentes; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token, corpoAlarmeMinimo("07:00"))
-			mu.Lock()
-			defer mu.Unlock()
-			switch rr.Code {
-			case http.StatusCreated:
-				criados++
-			case http.StatusBadRequest:
-				recusado++
-			default:
-				t.Errorf("status inesperado na corrida: %d %s", rr.Code, rr.Body.String())
+	for r := 0; r < rodadas; r++ {
+		token := registrarUsuario(t, srv, "Corrida", fmt.Sprintf("corrida%d@teste.com", r), "segredo123")
+
+		for i := 0; i < 29; i++ {
+			rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token, corpoAlarmeMinimo("06:30"))
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("rodada %d, criacao %d esperava 201, recebeu %d: %s", r, i+1, rr.Code, rr.Body.String())
 			}
-		}()
-	}
-	wg.Wait()
+		}
 
-	if criados != 1 || recusado != concorrentes-1 {
-		t.Fatalf("esperava exatamente 1 criacao aceita e %d recusadas; obtive criados=%d recusados=%d",
-			concorrentes-1, criados, recusado)
-	}
+		var (
+			wg       sync.WaitGroup
+			mu       sync.Mutex
+			criados  int
+			recusado int
+		)
+		// Largada simultanea: sem o canal, as goroutines entram em fila e a
+		// corrida nao e exercitada de verdade.
+		largada := make(chan struct{})
+		for i := 0; i < concorrentes; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-largada
+				rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token, corpoAlarmeMinimo("07:00"))
+				mu.Lock()
+				defer mu.Unlock()
+				switch rr.Code {
+				case http.StatusCreated:
+					criados++
+				case http.StatusBadRequest:
+					recusado++
+				default:
+					t.Errorf("status inesperado na corrida: %d %s", rr.Code, rr.Body.String())
+				}
+			}()
+		}
+		close(largada)
+		wg.Wait()
 
-	rr := fazerReq(t, srv, http.MethodGet, "/v1/alarmes", token, nil)
-	var listResp struct {
-		Meta struct {
-			Total int `json:"total"`
-		} `json:"meta"`
-	}
-	_ = json.Unmarshal(rr.Body.Bytes(), &listResp)
-	if listResp.Meta.Total != 30 {
-		t.Fatalf("esperava total 30 apos a corrida, veio %d", listResp.Meta.Total)
+		if criados != 1 || recusado != concorrentes-1 {
+			t.Fatalf("rodada %d: esperava exatamente 1 criacao aceita e %d recusadas; obtive criados=%d recusados=%d",
+				r, concorrentes-1, criados, recusado)
+		}
+
+		rr := fazerReq(t, srv, http.MethodGet, "/v1/alarmes", token, nil)
+		var listResp struct {
+			Meta struct {
+				Total int `json:"total"`
+			} `json:"meta"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &listResp)
+		if listResp.Meta.Total != 30 {
+			t.Fatalf("rodada %d: esperava total 30 apos a corrida, veio %d", r, listResp.Meta.Total)
+		}
 	}
 }
 
