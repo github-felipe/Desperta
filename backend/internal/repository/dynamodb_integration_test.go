@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -96,6 +97,51 @@ func TestDynamoDBExclusaoEmContaLegadaSemContador(t *testing.T) {
 	}
 	if b, ok := excluido.(*types.AttributeValueMemberBOOL); !ok || !b.Value {
 		t.Fatalf("DELETE de conta legada deveria marcar excluido=true, veio %#v", excluido)
+	}
+}
+
+// TestDynamoDBUsuarioRoundTripComSenhaHash audita o lado producao do ciclo
+// save/load: o driver DynamoDB sempre serializou o hash via dynamodbav, mas
+// nenhum teste pinava isso. Se alguem trocar a tag para json ou mudar a forma
+// do item, o login passaria a falhar em producao depois de qualquer restart de
+// container/Lambda — exatamente o que o FileStore sofreu com json.
+func TestDynamoDBUsuarioRoundTripComSenhaHash(t *testing.T) {
+	store, ctx, cli, tabela := novoStoreDynamoLocal(t)
+
+	original := model.Usuario{
+		ID:        "usr_ddb_hash",
+		Nome:      "Acentuacao ok",
+		Email:     "ddb@teste.com",
+		SenhaHash: "$2a$10$hashNoDynamoQuePrecisaVoltar",
+		CriadoEm:  "2026-12-06T03:04:05Z",
+	}
+	if err := store.CriarUsuario(ctx, original); err != nil {
+		t.Fatalf("criar usuario: %v", err)
+	}
+
+	// O atributo cru precisa existir no item do perfil.
+	if _, existe := atributoDoItem(t, ctx, cli, tabela, original.ID, "PROFILE", "senha_hash"); !existe {
+		t.Fatalf("item PROFILE gravado sem senha_hash")
+	}
+
+	porEmail, err := store.BuscarUsuarioPorEmail(ctx, "ddb@teste.com")
+	if err != nil {
+		t.Fatalf("buscar por email: %v", err)
+	}
+	if porEmail.SenhaHash != original.SenhaHash {
+		t.Fatalf("hash perdido no round-trip por email: esperava %q, veio %q",
+			original.SenhaHash, porEmail.SenhaHash)
+	}
+	if !reflect.DeepEqual(original, porEmail) {
+		t.Fatalf("usuario divergiu no round-trip por email:\n original: %#v\n gravado:  %#v", original, porEmail)
+	}
+
+	porID, err := store.BuscarUsuarioPorID(ctx, original.ID)
+	if err != nil {
+		t.Fatalf("buscar por id: %v", err)
+	}
+	if !reflect.DeepEqual(original, porID) {
+		t.Fatalf("usuario divergiu no round-trip por id:\n original: %#v\n gravado:  %#v", original, porID)
 	}
 }
 
