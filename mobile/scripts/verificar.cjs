@@ -43,6 +43,7 @@ ok = rodar('Compilando TypeScript das camadas de lógica', 'npx', [
   'src/servicos/agendaLocal.ts',
   'src/servicos/armazenamento.ts',
   'src/utils/formatar.ts',
+  'src/utils/listaAlarmes.ts',
   'src/desafios/gerador.ts',
   'src/tipos.ts',
   '--ignoreConfig',
@@ -63,6 +64,12 @@ ok = rodar('Gerador de desafios', 'node', [
 // 3. Agenda/soneca: mocks de expo-notifications e AsyncStorage.
 ok = rodar('Agenda local e limite de sonecas', 'node', [
   'scripts/harness-agenda.cjs',
+  saida,
+]) && ok;
+
+// 3b. Mutação otimista da lista: rollback cirúrgico do Switch (R5).
+ok = rodar('Rollback otimista da lista de alarmes', 'node', [
+  'scripts/harness-lista.cjs',
   saida,
 ]) && ok;
 

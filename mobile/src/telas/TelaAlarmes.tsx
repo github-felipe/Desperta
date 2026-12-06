@@ -17,6 +17,7 @@ import {
 import type { EstadoAlarmeExato } from '../servicos/agendaLocal';
 import { lerCacheAlarmes, salvarCacheAlarmes } from '../servicos/armazenamento';
 import { ehAborto, mensagemDe } from '../servicos/http';
+import { comAtivo, reverterAtivo } from '../utils/listaAlarmes';
 import { useTema } from '../tema';
 import { Alarme, criarAlarmePadrao, DadosAlarme, Sessao } from '../tipos';
 import { formatarDiasResumo, proximoAlarme } from '../utils/formatar';
@@ -101,10 +102,10 @@ export function TelaAlarmes({
 
   async function alternarAtivo(alarme: Alarme) {
     const novoAtivo = !alarme.ativo;
-    const otimista = alarmes.map((a) =>
-      a.id === alarme.id ? { ...a, ativo: novoAtivo } : a,
-    );
-    setAlarmes(otimista);
+    // Funcional, não `setAlarmes(alarmes.map(...))`: o fechamento do render pode
+    // estar defasado se outra mutação já foi aplicada, e aí esta escrita
+    // otimista desfaria o trabalho dela.
+    setAlarmes((atual) => comAtivo(atual, alarme.id, novoAtivo));
     try {
       await editarAlarme(sessao, alarme.id, {
         rotulo: alarme.rotulo,
@@ -120,12 +121,10 @@ export function TelaAlarmes({
       await carregar();
     } catch (e) {
       setErro(mensagemDe(e));
-      // Rollback funcional sobre o estado ATUAL (não sobre o fechamento do
-      // render): se outra mutação já mexeu na lista, restaurar a cópia antiga
-      // inteira desfaria trabalho correto.
-      setAlarmes((atual) =>
-        atual.map((a) => (a.id === alarme.id ? { ...a, ativo: alarme.ativo } : a)),
-      );
+      // Rollback cirúrgico: só este alarme, e só se ele ainda estiver no valor
+      // otimista — restaurar a lista inteira desfaria mutação alheia já
+      // confirmada (era o resíduo R5 da QA).
+      setAlarmes((atual) => reverterAtivo(atual, alarme.id, novoAtivo, alarme.ativo));
     }
   }
 
