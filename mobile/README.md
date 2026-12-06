@@ -196,6 +196,20 @@ exigidas tem **controle negativo próprio**
 real e exige que o verificador falhe — sem isso, uma lista que perdeu uma
 permissão continuaria verde para sempre.
 
+**O passo 4b (`Som do alarme publicado em res/raw`) é opt-in.** Ele roda
+`expo prebuild` de verdade (compilação nativa, ≥1 GB de RSS) e por isso só
+executa com a variável explícita:
+
+```bash
+VERIFICAR_PREBUILD=1 npm run verificar   # num PC com memória
+```
+
+Sem a variável o passo aparece como `PULADO …` no relatório e entra na contagem
+de pulados, separada das falhas — o rodapé diz `VERDE PARCIAL — 1 pulado(s)` em
+vez de `TUDO VERDE`. Um pulo nunca é confundido com verde. Rodar direto também
+funciona: `VERIFICAR_PREBUILD=1 node scripts/verifica-som-em-raw.cjs` (sem a
+variável esse script sai com exit 2 e imprime `PULADO`).
+
 O que **não** é coberto e exige device: áudio em modo silencioso/segundo plano,
 notificação com o app morto, Doze real e `alarmClock` de ponta a ponta. E o
 `introspect` **não** é o manifesto final: ele reflete a intenção dos config
