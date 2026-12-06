@@ -178,6 +178,14 @@ if (gerou) {
   ok = rodar('Permissões Android no manifesto', 'node', [
     'scripts/verifica-manifest.cjs', introspect,
   ]) && ok;
+
+  // 5b. Controle negativo do verificador acima: sem esta etapa, uma lista de
+  //     `exigidas` que perdeu permissão continua verde para sempre. Remove a
+  //     permissão do introspect real e exige que o script morda.
+  ok = rodar('Controle negativo do verificador de manifesto', 'node', [
+    'scripts/controle-negativo-manifesto.cjs', introspect,
+    'scripts/verifica-manifest.cjs',
+  ]) && ok;
 } else {
   ok = false;
 }

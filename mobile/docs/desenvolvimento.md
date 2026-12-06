@@ -4,7 +4,10 @@
 > um projeto que não é este (manda usar **Expo Router** com telas em
 > `src/app/` e rodar `npx expo lint` — nenhum dos dois existe aqui). Enquanto
 > ele não for substituído, **este documento é a fonte**. Seguir o AGENTS.md
-> atual cria estrutura inexistente e quebra o app.
+> atual cria estrutura inexistente e quebra o app. O AGENTS.md **não** está
+> errado sobre uma coisa: biblioteca com código nativo novo exige development
+> build — e neste app isso vale para o produto inteiro, não só para módulo novo
+> (`docs/dev-build.md`).
 
 ## O que é este app
 
@@ -107,10 +110,23 @@ Generation). Nunca crie ou edite esses diretórios à mão — configure em
 `app.json` e config plugins. Módulo com código nativo novo exige development
 build (`npx expo run:android` ou `eas build`), não roda no Expo Go.
 
+**Não é só "módulo novo": este app não funciona como despertador no Expo Go.**
+`canScheduleExactAlarms()` lê o manifesto do processo; em `host.exp.exponent`
+não há `SCHEDULE_EXACT_ALARM` e o trigger degrada para `bestEffort`. Guia do
+build local, verificação do merged manifest e armadilhas (JDK sem `javac`,
+`prebuild` reescrevendo o `app.json`): `docs/dev-build.md`.
+
 ## Armadilhas já pagas neste app
 
 - Teclado `numeric` do Android **não tem tecla de sinal**: questão com resposta
   negativa usa teclado padrão + filtro em `utils/numero.ts` (e um botão ±).
+- No Expo Go **nada** de alarme exato funciona: `host.exp.exponent` não declara
+  `SCHEDULE_EXACT_ALARM`, então `canScheduleExactAlarms()` é false e todo trigger
+  vira `bestEffort`. Não perca tempo procurando ajuste de aparelho — a solução é
+  build nativo (`docs/dev-build.md`).
+- `USE_EXACT_ALARM` (API 33+) e `SCHEDULE_EXACT_ALARM` (API 31+) **não** são
+  alternativas: a primeira não existe em Android 12/12L, a segunda nasce negada
+  no Android 14+. Declare as duas.
 - `TIME_INTERVAL` do expo-notifications não aceita `delivery: 'alarmClock'`; use
   gatilho `DATE` na soneca.
 - Não faça `cancelAllScheduledNotificationsAsync()` antes de reagendar em lote:

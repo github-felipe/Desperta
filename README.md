@@ -105,7 +105,7 @@ mobile/
 | **npm** | 10+ (vem com o Node) | dependências do app |
 | **Go** | 1.26+ | API local |
 | **AWS SAM CLI** | versão com suporte a `provided.al2023` | **somente** deploy na AWS |
-| **Expo Go** ou um *development build* | SDK 58 | rodar o app no aparelho |
+| **development build** do app | SDK 58 (`npx expo run:android` / `run:ios`) | rodar o app no aparelho — **Expo Go não serve** para testar o despertador |
 
 Confira o que já está instalado:
 
@@ -150,20 +150,27 @@ Consulte [curl/README.md](curl/README.md) para testar `register`, `login`,
 `/v1/me` e todo o CRUD `/v1/alarmes` direto do terminal, em Bash e em
 PowerShell.
 
-### 3. Rodar o App Mobile no Expo Go
+### 3. Rodar o App Mobile
+
+O app é um despertador e **precisa de um development build**: em Expo Go o
+alarme exato é impossível por construção (o processo é `host.exp.exponent`, cujo
+manifesto não declara `SCHEDULE_EXACT_ALARM`; o trigger degrada para
+`bestEffort` e atrasa minutos sob Doze). Guia completo em
+[mobile/docs/dev-build.md](mobile/docs/dev-build.md).
 
 ```bash
 cd mobile
 cp .env.example .env
-npm ci              # instala exatamente o que está em package-lock.json
-npx expo start -c
+npm ci                              # instala exatamente o que está em package-lock.json
+npx expo run:android --device       # gera android/, compila e instala (primeira vez)
+npx expo start                      # depois: só JS/TS, sem recompilar
 ```
 
-> **Importante:** em celular físico com Expo Go, `localhost` aponta para o
-> próprio celular. Troque `EXPO_PUBLIC_API_URL` em `mobile/.env` pelo IP local
-> da sua máquina na mesma rede Wi-Fi (ex.: `http://192.168.0.15:8080`).
-> Em emulador Android, use `http://10.0.2.2:8080` (o emulador mapeia esse
-> endereço para o `localhost` do host). No simulador iOS, `localhost` funciona.
+> **Importante:** em celular físico, `localhost` aponta para o próprio celular.
+> Troque `EXPO_PUBLIC_API_URL` em `mobile/.env` pelo IP local da sua máquina na
+> mesma rede Wi-Fi (ex.: `http://192.168.0.15:8080`). Em emulador Android, use
+> `http://10.0.2.2:8080` (o emulador mapeia esse endereço para o `localhost` do
+> host). No simulador iOS, `localhost` funciona.
 
 **Como descobrir o IP local da sua máquina:**
 
@@ -174,11 +181,12 @@ npx expo start -c
 O app remove barras finais de `EXPO_PUBLIC_API_URL` automaticamente, então
 tanto `http://host:8080` quanto `http://host:8080/` funcionam.
 
-> **Expo Go × development build:** notificações **locais** (o que o despertador
-> usa) funcionam no Expo Go. O que depende de configuração nativa — permissão de
-> alarme exato no Android 12+, `eas build`/`eas update` — exige um *development
-> build* (`npx expo run:android` / `npx expo run:ios`, ou
-> `eas build --profile development`).
+> **Expo Go × development build:** use Expo Go só para iterar UI. Notificações
+> locais *aparecem* no Expo Go, mas a entrega **exata** de alarme no Android 12+
+> exige a permissão no manifesto do processo — o que só um build nativo tem.
+> Tudo que depende de configuração nativa (alarme exato, `eas build`/`eas update`)
+> precisa de um *development build*: `npx expo run:android` /
+> `npx expo run:ios`, ou `eas build --profile development`.
 
 ### 4. Abrir no navegador (opcional, experimental)
 
@@ -333,12 +341,26 @@ Registradas para não prometer o que esta versão ainda não entrega. O
 **O que continua em aberto:**
 
 - **Versão web não suportada:** ver [seção 4](#4-abrir-no-navegador-opcional-experimental).
-- **Alarme exato no Android depende do usuário:** o app declara
-  `SCHEDULE_EXACT_ALARM` em `mobile/app.json` (verificado: a permissão chega ao
-  manifesto gerado pelo `expo prebuild`). Ainda assim, no Android 14+ o usuário
-  pode revogá-la em Ajustes → Apps → Alarme e lembretes. Sem ela o sistema cai
-  para `bestEffort` e o toque atrasa sob Doze. `alarmeExatoPermitido()`, em
-  `servicos/agendaLocal.ts`, reporta o estado em tempo de execução.
+- **O despertador exige build nativo — Expo Go não serve.** O
+  `expo-notifications` consulta `canScheduleExactAlarms()`, que lê o manifesto
+  do **processo**. No Expo Go o processo é `host.exp.exponent` e não declara
+  `SCHEDULE_EXACT_ALARM`; o alarme é aceito e entregue em `bestEffort`
+  (atraso de minutos sob Doze; em OEM agressivo pode não tocar até o
+  desbloqueio). Isso não é configurável: **nenhum** ajuste no aparelho ou no
+  `app.json` conserta o Expo Go. Teste de entrega exata exige
+  `npx expo run:android` ou um APK/EAS build — guia em
+  [mobile/docs/dev-build.md](mobile/docs/dev-build.md).
+- **Alarme exato no Android: permissão declarada nas duas variantes.** O app
+  declara `USE_EXACT_ALARM` (API 33+, concedida na instalação, não revogável —
+  cobre Android 13+) **e** `SCHEDULE_EXACT_ALARM` (API 31+, concedida pelo
+  usuário — cobre Android 12/12L, onde a primeira não existe). Só a segunda
+  deixava toda instalação nova no Android 14+ negada por padrão; só a primeira
+  deixaria 12/12L sem alarme exato. Em 12/12L o usuário ainda pode revogar em
+  Ajustes → Apps → Alarmes e lembretes, e sem ela o sistema cai para
+  `bestEffort`. `estadoAlarmeExato()`, em `servicos/agendaLocal.ts`, reporta o
+  estado em tempo de execução e a tela mostra a faixa com o botão **Permitir**.
+  As duas permissões chegam ao manifesto (verificado no introspect e no merge
+  do Gradle).
 - **Teto de notificações do sistema:** o iOS mantém no máximo 64 notificações
   locais pendentes e descarta o excedente em silêncio. O app se limita a 56
   triggers (reservando espaço para sonecas) e **avisa no console** quando corta.

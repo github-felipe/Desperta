@@ -59,6 +59,7 @@ const ambiguas = new Set();
 // (o despertador precisa tocar em segundo plano); MODIFY_AUDIO_SETTINGS é
 // incondicional no plugin. Todos aparecem no introspect, então dá para exigir.
 const exigidas = [
+  'android.permission.USE_EXACT_ALARM',
   'android.permission.SCHEDULE_EXACT_ALARM',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.VIBRATE',

@@ -8,15 +8,29 @@ Para a visão do projeto inteiro (API em Go, deploy na AWS, licença), leia o
 
 ## Rodar
 
-Pré-requisitos: **Node.js 22.13+** (ou 24.3+, 26+) e o **Expo Go** instalado no
-celular, na mesma rede Wi-Fi da sua máquina.
+O app é um **despertador**: parte do produto só existe em um **development
+build**. Expo Go serve para iterar UI, mas **não** entrega alarme no horário
+(explicação e guia em [docs/dev-build.md](docs/dev-build.md)).
+
+Pré-requisitos: **Node.js 22.13+** (ou 24.3+, 26+) e um **development build**
+no celular — `npx expo run:android` (compila na sua máquina) ou
+`eas build --profile development`. Em iOS, `npx expo run:ios`.
 
 ```bash
 cd mobile
 cp .env.example .env
 npm ci
-npx expo start -c
+npx expo run:android --device   # primeira vez: gera android/, compila e instala
+npx expo start                  # depois disso, só para JS/TS
 ```
+
+> **Expo Go não serve para testar o despertador.** O processo do Expo Go é
+> `host.exp.exponent`, cujo manifesto não declara `SCHEDULE_EXACT_ALARM`. O
+> `expo-notifications` consulta `canScheduleExactAlarms()` no **manifesto do
+> processo** e, sem ela, agenda em `bestEffort`: sob Doze o toque atrasa minutos
+> (ou não toca até o desbloqueio, em OEM agressivo). Declarar a permissão no
+> `app.json` só tem efeito em build nativo. Detalhes, medição e o passo a passo
+> do build estão em [docs/dev-build.md](docs/dev-build.md).
 
 `EXPO_PUBLIC_API_URL` no `.env` precisa apontar para a API Go:
 
@@ -24,7 +38,7 @@ npx expo start -c
 | :--- | :--- |
 | Simulador iOS | `http://localhost:8080` |
 | Emulador Android | `http://10.0.2.2:8080` |
-| Celular físico (Expo Go) | `http://<IP-da-sua-máquina>:8080` |
+| Celular físico (development build) | `http://<IP-da-sua-máquina>:8080` |
 | API na AWS | a `ApiUrl` devolvida pelo `sam deploy` |
 
 Em celular físico, `localhost` é o próprio celular — é o erro nº 1 de quem está
@@ -57,8 +71,9 @@ app.json             # plugins do Expo e permissões Android
 
 ### Permissões Android
 
-O app declara o mínimo: agenda exata, vibração, reinício e o que o player de
-áudio em segundo plano exige (`MODIFY_AUDIO_SETTINGS`, `FOREGROUND_SERVICE`,
+O app declara o mínimo: agenda exata (nas duas variantes — ver abaixo), vibração,
+reinício e o que o player de áudio em segundo plano exige
+(`MODIFY_AUDIO_SETTINGS`, `FOREGROUND_SERVICE`,
 `FOREGROUND_SERVICE_MEDIA_PLAYBACK` — o despertador toca com a tela bloqueada).
 Duas armadilhas custaram permissão sensível no manifesto, e ambas estão travadas
 por `android.blockedPermissions` + asserção negativa em `verificar`:
@@ -89,7 +104,26 @@ documentando o motivo.
 log. No Android 14+ a permissão é negada por padrão em instalação nova, e o
 usuário pode revogá-la em "Alarmes e lembretes".
 
-Comportamento do app, em `services/agendaLocal.ts`:
+**Pré-requisito que não é opcional: build nativo.** `canScheduleExactAlarms()`
+lê o manifesto do **processo**. No Expo Go o processo é `host.exp.exponent`, que
+não declara a permissão — o `app.json` deste repo não muda nada ali. Todo teste
+de entrega exata exige `npx expo run:android` (ou um APK/EAS build). Guia
+completo em [docs/dev-build.md](docs/dev-build.md).
+
+O app declara **as duas** permissões, porque elas cobrem faixas diferentes do
+Android:
+
+| permissão | concedida | revogável | cobre |
+| :--- | :--- | :--- | :--- |
+| `USE_EXACT_ALARM` (API 33+) | na instalação | não | Android 13+ — propósito é despertador, sem prompt |
+| `SCHEDULE_EXACT_ALARM` (API 31+) | pelo usuário | sim | Android 12/12L, onde `USE_EXACT_ALARM` não existe |
+
+Declarar só `USE_EXACT_ALARM` deixaria Android 12/12L sem alarme exato nenhum;
+declarar só `SCHEDULE_EXACT_ALARM` (o estado anterior) faz toda instalação nova
+no Android 14+ nascer negada. As duas juntas cobrem a faixa inteira, e a UI de
+pedido continua existindo para quem revogar em 12/12L.
+
+Comportamento do app, em `src/servicos/agendaLocal.ts`:
 
 | Estado | `delivery` pedido | UI |
 | :--- | :--- | :--- |
@@ -149,12 +183,20 @@ sem aparelho: gerador de desafios sem questões impossíveis, limite de sonecas
 persistido, soneca sobrevivendo à sincronização, teto de notificações do iOS,
 alarme de ocorrência única sendo reagendado, contraste WCAG dos dois temas e as
 permissões do manifesto gerado — nas duas direções: as que precisam existir
-(`SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`, `VIBRATE`) e as que **não
-podem** existir (sensíveis sem uso: `RECORD_AUDIO`, `SYSTEM_ALERT_WINDOW`,
-`READ/WRITE_EXTERNAL_STORAGE`).
+(`USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`,
+`VIBRATE`) e as que **não podem** existir (sensíveis sem uso: `RECORD_AUDIO`,
+`SYSTEM_ALERT_WINDOW`, `READ/WRITE_EXTERNAL_STORAGE`). A lista de permissões
+exigidas tem **controle negativo próprio**
+(`scripts/controle-negativo-manifesto.cjs`): remove a permissão do introspect
+real e exige que o verificador falhe — sem isso, uma lista que perdeu uma
+permissão continuaria verde para sempre.
 
 O que **não** é coberto e exige device: áudio em modo silencioso/segundo plano,
-notificação com o app morto, Doze real e `alarmClock` de ponta a ponta.
+notificação com o app morto, Doze real e `alarmClock` de ponta a ponta. E o
+`introspect` **não** é o manifesto final: ele reflete a intenção dos config
+plugins; o que vai para o APK é o merge do Gradle
+(`android/app/build/intermediates/merged_manifest/...`). O comando para conferir
+o merged manifest está em [docs/dev-build.md](docs/dev-build.md).
 
 Não há ESLint configurado. Para adotar: `npx expo lint` em um PR separado.
 
