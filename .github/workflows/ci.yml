@@ -62,13 +62,29 @@ jobs:
         # container para exercitar o driver de produção — o defeito histórico
         # ("o fix passou no FileStore e quebrou no DynamoDB") não seria pego
         # rodando só o driver de arquivo.
+        #
+        # DUAS ARMADILHAS medadas no CI (2026-12-06, run 47705255209):
+        # 1. `/dev/tcp/127.0.0.1/8009` abre assim que o docker-proxy publica a
+        #    porta, ANTES de a JVM do DynamoDB estar aceitando requisições —
+        #    o teste começava e levava `connection reset by peer`. Readiness
+        #    tem de ser uma REQUISIÇÃO de verdade, não um connect TCP.
+        # 2. `localhost` resolve para ::1 neste runner e o proxy IPv6 resetava.
+        #    `127.0.0.1` explícito elimina a variável.
         run: |
           docker run -d --name ddb -p 8009:8000 amazon/dynamodb-local
-          for i in $(seq 1 30); do
-            if (echo > /dev/tcp/127.0.0.1/8009) 2>/dev/null; then echo "DynamoDB Local pronto"; break; fi
+          pronto=0
+          for i in $(seq 1 60); do
+            # DynamoDB Local responde 400 a um GET / quando está de pé.
+            codigo=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:8009 || true)
+            if [ "$codigo" = "400" ] || [ "$codigo" = "200" ]; then pronto=1; echo "DynamoDB Local pronto após ${i}s (HTTP $codigo)"; break; fi
             sleep 1
           done
-          DDB_ENDPOINT=http://localhost:8009 go test -count=1 ./internal/repository/ -run 'DynamoDB|Idempotencia' -v
+          if [ "$pronto" != "1" ]; then
+            echo "::error::DynamoDB Local não respondeu em 60s"
+            docker logs ddb 2>&1 | tail -20
+            exit 1
+          fi
+          DDB_ENDPOINT=http://127.0.0.1:8009 go test -count=1 ./internal/repository/ -run 'DynamoDB|Idempotencia' -v
 
   mobile:
     name: Mobile (TypeScript + sondas)
@@ -89,14 +105,30 @@ jobs:
         run: npm ci
 
       - name: Android SDK (para o gate do módulo Kotlin)
-        # O gate do módulo nativo compila o Kotlin contra o `android.jar` do SDK
-        # alvo. Sem ele o gate sai com código 3 ("não deu para provar") e a
-        # etapa aparece como PULADA — nunca como verde. Instalamos a plataforma
-        # para o gate rodar de verdade em vez de pular.
-        uses: android-actions/setup-android@v3
-
-      - name: Instalar plataforma Android 37
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+        # O gate do módulo nativo compila o Kotlin contra o `android.jar`. Sem
+        # ele o gate sai com código 3 ("não deu para provar") e a etapa aparece
+        # como PULADA — nunca como verde.
+        #
+        # NÃO usamos android-actions/setup-android: no runner ubuntu-latest ele
+        # tenta substituir o sdkmanager pré-instalado e falha
+        # ("Wrong version in preinstalled sdkmanager" → exit 1, medido no run
+        # 47705255209). O runner já tem o SDK em $ANDROID_HOME; basta instalar a
+        # plataforma que o módulo compila contra.
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "${ANDROID_HOME}" ]; then
+            echo "::error::ANDROID_HOME ausente neste runner"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER=$(command -v sdkmanager)
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          # 37 é o alvo do módulo; se o repositório ainda não publicar 37, cai
+          # para a maior disponível — o gate compila contra qualquer >= 34,
+          # porque só usa APIs estáveis (setFullScreenIntent, setAlarmClock…).
+          "$SDKMANAGER" "platforms;android-37" || "$SDKMANAGER" "platforms;android-36"
+          ls -d "$ANDROID_HOME"/platforms/*/ | tail -3
 
       - name: TypeScript
         run: npx tsc --noEmit
@@ -107,9 +139,6 @@ jobs:
           # expo-telemetry.json no TMPDIR — ele existia no glob e sumia antes do
           # upload do artefato, quebrando a etapa com "File ... does not exist".
           EXPO_NO_TELEMETRY: "1"
-          # setup-android exporta ANDROID_HOME no $GITHUB_ENV; `${{ env.… }}` não
-          # é contexto válido para ele, por isso o valor vem do shell.
-          ANDROID_JAR_PLATAFORMA: ${{ runner.temp }}/android-sdk
         # `npm run verificar` cobre: gerador de desafios (resposta sempre
         # inteira), agenda local, modo convidado, primeiro frame, contraste
         # WCAG, acessibilidade, permissões do manifesto, o despertador por
@@ -122,10 +151,15 @@ jobs:
         # O gate escreve o relatório num diretório temporário; redirecionamos
         # com TMPDIR para o artefato ser coletável quando falha.
         run: |
-          # A plataforma instalada pelo sdkmanager vive em $ANDROID_HOME.
-          export ANDROID_JAR="${ANDROID_HOME:-$ANDROID_JAR_PLATAFORMA}/platforms/android-37/android.jar"
+          # A maior plataforma instalada — o gate não depende de uma versão
+          # específica, só precisa de um android.jar recente.
+          alvo=$(ls -d "${ANDROID_HOME}"/platforms/android-* 2>/dev/null | sort -V | tail -1)
+          export ANDROID_JAR="$alvo/android.jar"
           echo "ANDROID_JAR=$ANDROID_JAR"
-          test -f "$ANDROID_JAR" || { echo "ERRO: android.jar ausente — o gate do módulo vai PULAR"; exit 1; }
+          if [ ! -f "$ANDROID_JAR" ]; then
+            echo "::error::android.jar ausente ($ANDROID_JAR) — o gate do módulo ia PULAR"
+            exit 1
+          fi
           mkdir -p "$GITHUB_WORKSPACE/relatorio-gate"
           TMPDIR="$GITHUB_WORKSPACE/relatorio-gate" npm run verificar
 
