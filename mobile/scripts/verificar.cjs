@@ -225,9 +225,10 @@ const prebuildLigado =
   process.env.VERIFICAR_PREBUILD === '1' || process.argv.includes('--prebuild');
 process.stdout.write('\n=== Som do alarme publicado em res/raw ===\n');
 if (prebuildLigado) {
-  // `--prebuild` vai no FILHO também: sem ele o script isolado acha que não foi
-  // autorizado, pula a checagem 4 e sai com 2 — o portão contaria o passo como
-  // verde sem ter rodado prebuild nenhum.
+  // `--prebuild` vai no FILHO também. Sem ele o script isolado se auto-pula e
+  // sai com 2 — o portão ficaria VERMELHO por um motivo que parece falha de
+  // prebuild quando na verdade é falta de repasse da autorização. Autorização
+  // não atravessa processo sozinha: quem liga a etapa tem de passá-la adiante.
   ok = rodar('Som do alarme publicado em res/raw', 'node', [
     'scripts/verifica-som-em-raw.cjs',
     '--prebuild',
