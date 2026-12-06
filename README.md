@@ -426,6 +426,12 @@ Registradas para não prometer o que esta versão ainda não entrega. O
 Leia [CONTRIBUTING.md](CONTRIBUTING.md) para o fluxo de branches, padrão de
 commits, checks obrigatórios e como propor mudanças no contrato da API.
 
+## Sobre este repositório
+
+O **commit inicial** (`daaf3de`) é o app como ele existia antes deste trabalho.
+**Do segundo commit em diante, o desenvolvimento foi feito como um estudo de
+desenvolvimento com agentes Hermes.**
+
 ---
 
 ## Licença
