@@ -56,6 +56,11 @@ const pulados = [];
 ok = rodar('Compilando TypeScript das camadas de lógica', 'npx', [
   'tsc',
   'src/servicos/agendaLocal.ts',
+  // `despertadorNativo.ts` entra no build porque a sonda da COSTURA
+  // (`probe-costura-ios.cjs`) carrega o wrapper compilado e mede por
+  // COMPORTAMENTO quem agenda em cada plataforma. Sem ele no build, a sonda não
+  // tem o que carregar e o iOS ficaria sem prova nenhuma.
+  'src/servicos/despertadorNativo.ts',
   // `alarmeSonoro.ts` + `sons.ts` entram no build: a sonda do despertador
   // (`verifica-som-do-alarme.cjs`) precisa do dono do som e do catálogo de
   // arquivos para medir "o som escolhido toca no disparo".
@@ -215,7 +220,16 @@ ok = rodar('Despertador nativo: módulo local (Android)', 'node', [
   'scripts/verifica-despertador-nativo.cjs',
 ]) && ok;
 
-// 4a-bis. O módulo Kotlin COMPILA. Sem isto, "o módulo está pronto" seria
+// 4a-bis. A COSTURA entre o wrapper JS e o módulo nativo, medida por
+//     COMPORTAMENTO. Esta etapa existe porque o passo 4a ficou verde com o iOS
+//     quebrado: ele olhava o Swift e o wrapper, mas nenhuma asserção ligava as
+//     duas pontas. O defeito real era o wrapper descartar o módulo no iOS por
+//     exigir `agendar` — nome que só o alvo Android tem.
+ok = rodar('Costura do despertador: o wrapper enxerga o módulo do iOS', 'node', [
+  'scripts/probe-costura-ios.cjs', saida,
+]) && ok;
+
+// 4a-ter. O módulo Kotlin COMPILA. Sem isto, "o módulo está pronto" seria
 //     afirmação sem prova: erro de tipo, `@Field` ausente e API que não existe
 //     no SDK só apareceriam no build de quem tem RAM. O script roda o
 //     compilador do Kotlin isolado, contra `android.jar` e stubs fiéis do

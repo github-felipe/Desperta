@@ -80,11 +80,38 @@ function carregar(): ModuloNativo | null {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const pacote = require('../../modules/som-do-sistema');
     const candidato = pacote?.default ?? null;
-    modulo = candidato && typeof candidato.agendar === 'function' ? (candidato as ModuloNativo) : null;
+    modulo = candidato && reconhecivel(candidato as ModuloNativo, Platform.OS)
+      ? (candidato as ModuloNativo)
+      : null;
   } catch {
     modulo = null;
   }
   return modulo;
+}
+
+/**
+ * O módulo é reconhecível NESTA plataforma?
+ *
+ * A checagem tem de ser por plataforma, e não por um nome só. Os dois alvos
+ * expõem assinaturas diferentes de propósito — não compartilham mecanismo
+ * (`AlarmManager`/Kotlin × `AlarmKit`/Swift) —, então não existe uma função
+ * "genérica" que ambos tenham:
+ *
+ * - Android (Kotlin): `agendar`, e é ele que devolve o instante do disparo.
+ * - iOS (Swift): `agendarAlarme`, `alarmeKitDisponivel`, `estadoDaAutorizacao`.
+ *
+ * Procurar `agendar` em TODA plataforma custava caro e mentia calado: em iOS o
+ * módulo era descartado como se não existisse, `donoDoAgendamento()` respondia
+ * `'notificacao'` e o AlarmKit nunca era chamado — com o framework compilado,
+ * linkado e autorizado. O sintoma era o de sempre (alarme de 30 s que não fura
+ * o silencioso), e a causa nenhuma sonda via, porque o gate olhava o Swift e o
+ * wrapper ao mesmo tempo sem olhar a COSTURA entre os dois.
+ */
+function reconhecivel(m: ModuloNativo, plataforma: string): boolean {
+  if (plataforma === 'ios') {
+    return typeof m.alarmeKitDisponivel === 'function' && typeof m.agendarAlarme === 'function';
+  }
+  return typeof m.agendar === 'function';
 }
 
 /** O módulo existe neste binário E nesta plataforma? */

@@ -3,6 +3,13 @@ import Foundation
 
 #if canImport(AlarmKit)
 import AlarmKit
+// `AlertConfiguration` (e o `AlertSound` que ele carrega) mora no
+// **ActivityKit**, não no AlarmKit — o AlarmKit usa o tipo, mas não o publica.
+// Um `import AlarmKit` sozinho compila só porque o framework reexporta o
+// ActivityKit hoje; depender disso é depender de detalhe de implementação da
+// Apple. O podspec já weak-linka os dois (`weak_frameworks`), então o import
+// explícito não muda o link — só torna a dependência visível.
+import ActivityKit
 import SwiftUI
 #endif
 
@@ -179,12 +186,16 @@ public class SomDoSistemaModule: Module {
       pedido.diasSemana.isEmpty ? .never : .weekly(pedido.diasSemana)
     let agenda = Alarm.Schedule.relative(.init(time: tempo, repeats: recorrencia))
 
-    let parar = AlarmButton(
-      text: "Desligar",
-      textColor: .white,
-      systemImageName: "stop.circle"
-    )
-    let alerta = AlarmPresentation.Alert(title: pedido.titulo, stopButton: parar)
+    // `title` é `LocalizedStringResource`, e uma `String` de RUNTIME não se
+    // converte sozinha — só literal se converte. O initializer explícito é o
+    // caminho.
+    //
+    // O botão de parar NÃO é declarado aqui: no iOS 26 ele é fornecido pelo
+    // sistema (`AlarmPresentation.Alert` só expõe `secondaryButton`; o
+    // initializer com `stopButton` está deprecado).
+    // <https://developer.apple.com/documentation/alarmkit/alarmpresentation/alert-swift.struct>
+    let tituloDoAlarme = LocalizedStringResource(stringLiteral: pedido.titulo)
+    let alerta = AlarmPresentation.Alert(title: tituloDoAlarme)
     let apresentacao = AlarmPresentation(alert: alerta)
 
     let atributos = AlarmAttributes<DespertaAlarmeMetadata>(
@@ -194,8 +205,10 @@ public class SomDoSistemaModule: Module {
     )
 
     // Som: o arquivo precisa estar no bundle principal (ou em `Library/Sounds`).
-    // `nil` ⇒ som padrão do sistema, que é melhor que silêncio.
-    let som: AlertConfiguration.AlertSound? = pedido.somArquivo.map { .named($0) }
+    // `sound:` NÃO é opcional na API (`AlertSound = .default`), então o "sem
+    // arquivo" é `.default` e não `nil` — passar `AlertSound?` não compila.
+    let som: AlertConfiguration.AlertSound = pedido.somArquivo
+      .map { AlertConfiguration.AlertSound.named($0) } ?? .default
 
     let configuracao = AlarmManager.AlarmConfiguration<DespertaAlarmeMetadata>.alarm(
       schedule: agenda,

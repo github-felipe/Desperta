@@ -45,15 +45,21 @@ function recorte(texto, inicio, fim) {
 }
 
 /**
- * Remove comentários de linha (`//`) — e SÓ de linha.
+ * Remove comentários — de linha (`//`) E de bloco (`/* … *\/`).
  *
  * Necessário porque este código fala sobre o que NÃO faz ("NÃO se chama
- * `setBypassDnd(true)`"), e uma asserção negativa ingênua casaria o próprio
- * comentário que explica a decisão. É o mesmo defeito que a sonda da QA teve ao
- * procurar literais no arquivo inteiro.
+ * `setBypassDnd(true)`", "indexava o byte com `i % 16`"), e uma asserção
+ * negativa ingênua casaria o próprio comentário que explica a decisão. É o mesmo
+ * defeito que a sonda da QA teve ao procurar literais no arquivo inteiro.
+ *
+ * O bloco `/** … *\/` tem de sair TAMBÉM: a doc de um arquivo Swift costuma
+ * citar o código errado para justificar o certo, e foi exatamente o que
+ * aconteceu aqui (a explicação do `% 16` fazia a asserção negativa morder o
+ * arquivo correto).
  */
 function semComentarios(texto) {
   return texto
+    .replace(/\/\*[\s\S]*?\*\//g, '')
     .split('\n')
     .map((linha) => {
       const corte = linha.indexOf('//');
@@ -80,6 +86,7 @@ const telaDesafio = ler('src/telas/TelaDesafioAlarme.tsx');
 const sonsTs = ler('src/servicos/sons.ts');
 const agendaTs = ler('src/servicos/agendaLocal.ts');
 const nativoTs = ler('src/servicos/despertadorNativo.ts');
+const wrapper = nativoTs;
 const alarmeSonoro = ler('src/servicos/alarmeSonoro.ts');
 const appJson = ler('app.json');
 
@@ -306,6 +313,34 @@ checar(
   'id do AlarmKit é DERIVADO do alarme (reagendar sobrescreve, não duplica)',
   /static func idNoSistema\(de alarmeId: String\) -> UUID\?/.test(pedidoSwift),
 );
+// A derivação TEM de ser injetiva. A versão anterior "dobrava" o hash em 16
+// bytes com `i % 16`, e medido: "a"/"b"/"c" davam o MESMO UUID e
+// "alm_0"/"alm_1" colidiam em 199.754 de 200.000 casos — dois alarmes com o
+// mesmo UUID no AlarmKit não são dois alarmes (um substitui o outro).
+//
+// Cobra o USO do hash, não a sua presença: um `SHA256.hash(...)` calculado e
+// jogado fora passaria numa asserção que só procura a chamada.
+//
+// Sem comentários: a doc do próprio arquivo CITA a versão antiga (`i % 16`) para
+// explicar por que ela estava errada, e uma asserção negativa ingênua casaria o
+// comentário. É o mesmo defeito que a sonda da QA teve ao procurar literais no
+// arquivo inteiro.
+const pedidoSwiftSemComentarios = semComentarios(pedidoSwift);
+const idComHash =
+  /SHA256\.hash\(data:/.test(pedidoSwiftSemComentarios) &&
+  /Array\(digestor\)|= Array\(/.test(pedidoSwiftSemComentarios) &&
+  !/% 16/.test(pedidoSwiftSemComentarios);
+checar(
+  'a derivação do id usa hash criptográfico (ids curtos não colidem)',
+  idComHash,
+  idComHash
+    ? ''
+    : 'o id não é derivado de hash criptográfico: ids curtos colidem e um alarme sobrescreve o outro',
+);
+checar(
+  'a derivação do id é protegida por canImport(CryptoKit)',
+  /#if canImport\(CryptoKit\)/.test(pedidoSwift) && /import CryptoKit/.test(pedidoSwift),
+);
 checar(
   'declara o teto de 30 s do UNNotificationSound para a UI',
   /maxDuracaoDoToque/.test(swift) && /30\.0/.test(swift),
@@ -325,6 +360,100 @@ checar(
     ? ''
     : 'AUSENTE — o build do iOS vai falhar em agendar; ver o relatório',
 );
+}
+
+// ===== a COSTURA entre o Swift e o wrapper JS ===========================
+//
+// Este bloco existe porque o gate ficou VERDE com o iOS quebrado. As asserções
+// acima olham o Swift (o `AlarmKit` está lá?) e as de baixo olham o wrapper (ele
+// usa `requireOptional`?), mas nenhuma olhava a COSTURA — e era ali que estava o
+// defeito: o Swift expõe `alarmesAgendados`/`agendarAlarme`, e o wrapper
+// descartava o módulo inteiro no iOS porque procurava `agendar`, que só o alvo
+// Android tem. Com o módulo descartado, `donoDoAgendamento()` respondia
+// `'notificacao'` e o AlarmKit NUNCA era chamado — um despertador de 30 s que
+// não fura o silencioso, com o framework compilado e autorizado.
+//
+// Lição de sonda: para cada par (função que o nativo expõe × função que o JS
+// chama) tem de existir uma asserção. O nome `agendar` vs `agendarAlarme` é
+// exatamente o tipo de divergência que nenhuma das duas pontas revela sozinha.
+if (fs.existsSync(path.join(raiz, `${modulo}/ios`))) {
+  console.log('\n# a COSTURA: o wrapper JS enxerga o que o Swift expõe');
+  const expostasNoSwift = new Set(
+    (swift.match(/(?:AsyncFunction|Function|Constant)\("([a-zA-Z]+)"\)/g) || [])
+      .map((s) => s.replace(/.*\("([a-zA-Z]+)"\).*/, '$1')),
+  );
+  // Toda função do iOS que o wrapper chama tem de existir no Swift, e vice-versa
+  // para as que importam. O contrato é a lista `ModuloNativo` do wrapper.
+  const chamadasNoIos = [
+    'alarmeKitDisponivel',
+    'pedirAutorizacaoDeAlarme',
+    'estadoDaAutorizacao',
+    'agendarAlarme',
+    'cancelarAlarme',
+    'cancelarTudo',
+    'alarmesAgendados',
+  ];
+  const ausentes = chamadasNoIos.filter((nome) => !expostasNoSwift.has(nome));
+  checar(
+    'toda função que o wrapper chama no iOS existe no Swift',
+    ausentes.length === 0,
+    ausentes.length === 0 ? '' : `ausentes no Swift: ${ausentes.join(', ')}`,
+  );
+  // A armadilha: exigir `agendar` (nome só do Android) descarta o módulo no iOS.
+  const guardaCorreto =
+    /typeof\s+m\.alarmeKitDisponivel\s*===\s*'function'/.test(wrapper) ||
+    /reconhecivel\(candidato/.test(wrapper);
+  const guardaAndroidEmTodaPlataforma = /typeof\s+candidato\.agendar\s*===\s*'function'/.test(wrapper);
+  checar(
+    'o wrapper reconhece o módulo no iOS por um método que o iOS TEM',
+    guardaCorreto && !guardaAndroidEmTodaPlataforma,
+    guardaAndroidEmTodaPlataforma
+      ? 'usa `agendar` (Android) para reconhecer o módulo em TODA plataforma — em iOS o módulo é descartado'
+      : '',
+  );
+}
+
+// ===== o campo que o JS manda tem de existir no Record do Swift =========
+//
+// Medido por LEITURA dos dois lados: `agendaLocal` manda um objeto com
+// `somTipo`/`somValor`, e o `Record` do Swift declara os campos que consegue ler.
+// Um campo ausente não lança — vira o valor DEFAULT do `@Field`, e o alarme toca
+// com o som errado em silêncio. É o mesmo modo de falha do `setSound` que cai em
+// `DEFAULT_NOTIFICATION_URI` sem erro.
+//
+// Só os campos que o iOS CONSOME entram na lista: `canalId`, `criarCanal` e
+// `nomeCanal` são de CANAL do Android e não têm equivalente no iOS (o AlarmKit
+// não usa canal). Cobrar todos os campos do `PedidoNativo` acusaria esses três
+// para sempre — vermelho por desenho, que é o jeito mais rápido de todo mundo
+// aprender a ignorar a sonda.
+if (fs.existsSync(path.join(raiz, `${modulo}/ios`))) {
+  console.log('\n# o PEDIDO que o JS manda cabe no Record do Swift');
+  const pedidoSwift = ler(`${modulo}/ios/PedidoDeAlarme.swift`);
+  const camposDoSwift = new Set(
+    (pedidoSwift.match(/@Field\s+var\s+(\w+)/g) || [])
+      .map((s) => s.replace(/@Field\s+var\s+(\w+).*/, '$1')),
+  );
+  // Campos do pedido que o alvo iOS realmente lê (ver `SomDoSistemaModule.agendar`).
+  const consumidosPeloIos = ['alarmeId', 'horario', 'dias', 'titulo', 'somTipo', 'somValor'];
+  // E eles têm de EXISTIR na interface que o JS envia — senão o Swift lê default.
+  const blocoPedido = recorte(wrapper, 'interface PedidoNativo', '}');
+  const camposDoJs = new Set([...blocoPedido.matchAll(/^\s*(\w+)\??:/gm)].map((m) => m[1]));
+
+  const semDestino = consumidosPeloIos.filter((c) => !camposDoSwift.has(c));
+  checar(
+    'o Record do Swift declara todo campo que o iOS consome',
+    semDestino.length === 0,
+    semDestino.length === 0
+      ? ''
+      : `ausentes no Swift (viram default silencioso): ${semDestino.join(', ')}`,
+  );
+
+  const naoEnviados = consumidosPeloIos.filter((c) => !camposDoJs.has(c));
+  checar(
+    'o JS envia todo campo que o Record do Swift declara como consumido',
+    naoEnviados.length === 0,
+    naoEnviados.length === 0 ? '' : `o JS não envia: ${naoEnviados.join(', ')}`,
+  );
 }
 
 // ===== o módulo declara seus alvos ===================================
