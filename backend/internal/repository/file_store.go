@@ -211,9 +211,49 @@ func (s *FileStore) BuscarAlarme(_ context.Context, usuarioID, alarmeID string) 
 // CriarAlarmeComLimite conta os alarmes ativos e grava sob o MESMO lock, fechando
 // a janela TOCTOU que existia quando o handler listava antes de criar: duas
 // requisicoes concorrentes nao conseguem mais ambas passar do limite.
-func (s *FileStore) CriarAlarmeComLimite(_ context.Context, alarme model.Alarme, limite int) error {
+//
+// E IDEMPOTENTE POR CONTEUDO: antes de contar, procura um alarme ativo do mesmo
+// usuario com a mesma assinatura de conteudo (model.Alarme.AssinaturaConteudo).
+// Achando, nada e gravado e o registro existente volta com Criado=false. A
+// checagem roda no mesmo lock da gravacao, entao N reenvios simultaneos do mesmo
+// payload produzem um registro so — a corrida que o limite ja fechava nao pode
+// reaparecer pelo caminho da idempotencia.
+//
+// A ordem importa: idempotencia ANTES do limite. O cliente reenvia o que ja
+// existe; reenviar nao pode consumir vaga nem falhar com "limite atingido".
+//
+// A busca varre os alarmes do usuario em vez de manter um indice assinatura->id.
+// O teto e 30 alarmes ativos por conta: a varredura custa nada e nao cria uma
+// segunda fonte de verdade que possa divergir do mapa (indice velho recusaria
+// criacao legitima ou deixaria passar duplicata).
+func (s *FileStore) CriarAlarmeComLimite(_ context.Context, alarme model.Alarme, limite int) (ResultadoCriacao, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	assinatura := alarme.AssinaturaConteudo()
+
+	// Duplicatas preexistentes (gravadas antes desta correcao) ficam na lista:
+	// apagar dado do usuario para "consertar" seria pior. A escolha e
+	// deterministica — o mais antigo — para que dois POSTs seguidos do mesmo
+	// conteudo devolvam sempre o MESMO id.
+	var existente *model.Alarme
+	for _, a := range s.alarmes {
+		if a.UsuarioID != alarme.UsuarioID || a.Excluido {
+			continue
+		}
+		if a.AssinaturaConteudo() != assinatura {
+			continue
+		}
+		copia := a
+		if existente == nil ||
+			copia.CriadoEm < existente.CriadoEm ||
+			(copia.CriadoEm == existente.CriadoEm && copia.ID < existente.ID) {
+			existente = &copia
+		}
+	}
+	if existente != nil {
+		return ResultadoCriacao{Alarme: clonarAlarme(*existente), Criado: false}, nil
+	}
 
 	ativos := 0
 	for _, a := range s.alarmes {
@@ -222,7 +262,7 @@ func (s *FileStore) CriarAlarmeComLimite(_ context.Context, alarme model.Alarme,
 		}
 	}
 	if ativos >= limite {
-		return ErrLimiteAtingido
+		return ResultadoCriacao{}, ErrLimiteAtingido
 	}
 
 	s.alarmes[alarme.ID] = clonarAlarme(alarme)
@@ -230,9 +270,9 @@ func (s *FileStore) CriarAlarmeComLimite(_ context.Context, alarme model.Alarme,
 		// Mesmo motivo do CriarUsuario: sem rollback o alarme aparecia na
 		// listagem depois de um 500, e o usuario nao conseguia recriar.
 		delete(s.alarmes, alarme.ID)
-		return err
+		return ResultadoCriacao{}, err
 	}
-	return nil
+	return ResultadoCriacao{Alarme: clonarAlarme(alarme), Criado: true}, nil
 }
 
 func (s *FileStore) AtualizarAlarme(_ context.Context, alarme model.Alarme) error {

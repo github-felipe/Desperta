@@ -18,6 +18,29 @@ var (
 	ErrLimiteAtingido = errors.New("limite de alarmes por usuario atingido")
 )
 
+// ResultadoCriacao descreve o desfecho de CriarAlarmeComLimite.
+//
+// Criar alarme e idempotente por conteudo: o mesmo payload enviado duas vezes
+// nao gera dois registros. Por isso a operacao devolve o registro que representa
+// o pedido e um sinal de se ele acabou de nascer:
+//
+//   - Criado=true  -> registro novo, resposta 201;
+//   - Criado=false -> ja existia um alarme ativo com a mesma assinatura de
+//     conteudo, resposta 200 com o registro existente (id identico ao da
+//     primeira chamada).
+//
+// O sinal existe para o cliente poder rotular o resultado com honestidade ("2
+// enviados" vs "2 ja estavam na conta") — o corpo do POST traz `criado` com
+// esse valor.
+type ResultadoCriacao struct {
+	// Alarme e o registro resultante: o novo quando Criado=true, ou o que ja
+	// existia quando Criado=false (nunca um esqueleto: todos os campos vem da
+	// leitura do registro existente).
+	Alarme model.Alarme
+	// Criado distingue 201 de 200 no handler.
+	Criado bool
+}
+
 // Store abstrai a persistencia local (arquivo/memoria) e nuvem (DynamoDB).
 type Store interface {
 	CriarUsuario(ctx context.Context, u model.Usuario) error
@@ -33,7 +56,14 @@ type Store interface {
 	// foi atingido. Nao existe variante sem limite: um criar "listar, decidir,
 	// gravar" fora da transacao reabre a corrida (TOCTOU) que este contrato
 	// existe para fechar.
-	CriarAlarmeComLimite(ctx context.Context, alarme model.Alarme, limite int) error
+	//
+	// A criacao tambem e IDEMPOTENTE POR CONTEUDO: se ja existe um alarme ativo
+	// do mesmo usuario com a mesma assinatura (model.Alarme.AssinaturaConteudo),
+	// nada e gravado e o registro existente volta com Criado=false. Essa
+	// checagem vem ANTES do limite: reenviar um alarme que a conta ja tem nao
+	// pode responder "limite atingido" — era exatamente o que acontecia com
+	// quem tinha 2 despertadores e reentrava na conta varias vezes.
+	CriarAlarmeComLimite(ctx context.Context, alarme model.Alarme, limite int) (ResultadoCriacao, error)
 
 	AtualizarAlarme(ctx context.Context, alarme model.Alarme) error
 	InativarAlarme(ctx context.Context, usuarioID, alarmeID, atualizadoEm string) error

@@ -225,23 +225,64 @@ func (s *DynamoDBStore) BuscarAlarme(ctx context.Context, usuarioID, alarmeID st
 // listava antes de criar: duas criacoes concorrentes disputam a mesma condicao
 // e apenas uma passa quando o contador esta no limite.
 //
+// A criacao e IDEMPOTENTE POR CONTEUDO, e a idempotencia e resolvida na mesma
+// transacao do limite. Cada conteudo tem um item proprio —
+// PK = USER#<id>, SK = ALARM_IDEM#<assinatura> — que aponta para o alarme que o
+// criou. A transacao tenta gravar (a) o alarme, (b) o item de identidade e (c) o
+// incremento do contador; se o item de identidade ja existir, a transacao inteira
+// e cancelada e o alarme apontado volta como resultado, sem gravar nada.
+//
+// Por que item dedicado e nao um atributo consultado por GSI: a transacao ja
+// oferece a garantia "so um passa" de graca (attribute_not_exists), enquanto um
+// indice secundario nao participa de transacao — duas requisicoes concorrentes
+// consultariam o GSI antes de qualquer escrita e ambas veriam "nao existe".
+//
+// O item de identidade sobrevive ao DELETE do alarme. Consertar isso no DELETE
+// custaria uma transacao a mais em todo delete; em vez disso, quem reencontra um
+// ponteiro para alarme excluido/inexistente o remove (com condicao no
+// alarme_id, para nao apagar um ponteiro recem-criado por outra requisicao) e
+// repete a transacao. E o caso real de apagar e recriar o mesmo despertador.
+//
 // PRE-CONDICAO DE OPERACAO: contas criadas antes deste contador existir precisam
 // de backfill unico (ver backend/README.md, secao "Limite de 30 alarmes"), pois
 // a condicao `attribute_not_exists(total_alarmes)` libera contas sem contador
 // para nao bloquea-las — sem backfill, essas contas continuam sujeitas ao
-// overrun do bug 01.
-func (s *DynamoDBStore) CriarAlarmeComLimite(ctx context.Context, alarme model.Alarme, limite int) error {
+// overrun do bug 01. A idempotencia nao depende de backfill: o item de
+// identidade e criado no primeiro POST de cada conteudo. Alarmes duplicados
+// gravados ANTES desta correcao continuam na conta (nao se apaga dado do
+// usuario para "arrumar" o indice); a partir daqui nao nasce outro.
+func (s *DynamoDBStore) CriarAlarmeComLimite(ctx context.Context, alarme model.Alarme, limite int) (ResultadoCriacao, error) {
+	assinatura := alarme.AssinaturaConteudo()
+
+	// Duas tentativas: a segunda existe so para o caso de o ponteiro de
+	// identidade apontar para um alarme ja excluido (apagar e recriar o mesmo
+	// despertador). Um terceiro giro indicaria disputa patologica e e melhor
+	// devolver o erro do que girar.
+	for tentativa := 0; tentativa < 2; tentativa++ {
+		resultado, repetir, err := s.tentarCriarIdempotente(ctx, alarme, assinatura, limite)
+		if err != nil {
+			return ResultadoCriacao{}, err
+		}
+		if !repetir {
+			return resultado, nil
+		}
+	}
+	return ResultadoCriacao{}, errors.New("nao foi possivel criar alarme: identidade de conteudo em disputa")
+}
+
+func (s *DynamoDBStore) tentarCriarIdempotente(ctx context.Context, alarme model.Alarme, assinatura string, limite int) (ResultadoCriacao, bool, error) {
 	item, err := attributevalue.MarshalMap(dynamoAlarmeItem{
 		PK:     "USER#" + alarme.UsuarioID,
 		SK:     "ALARM#" + alarme.ID,
 		Alarme: alarme,
 	})
 	if err != nil {
-		return err
+		return ResultadoCriacao{}, false, err
 	}
 
 	_, err = s.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: []types.TransactWriteItem{
+			// [0] O alarme em si.
 			{
 				Put: &types.Put{
 					TableName:           aws.String(s.table),
@@ -249,6 +290,21 @@ func (s *DynamoDBStore) CriarAlarmeComLimite(ctx context.Context, alarme model.A
 					ConditionExpression: aws.String("attribute_not_exists(PK)"),
 				},
 			},
+			// [1] A identidade de conteudo. Falhar aqui significa "esse
+			// conteudo ja existe nesta conta" -> devolve o alarme apontado.
+			{
+				Put: &types.Put{
+					TableName: aws.String(s.table),
+					Item: map[string]types.AttributeValue{
+						"PK":         &types.AttributeValueMemberS{Value: "USER#" + alarme.UsuarioID},
+						"SK":         &types.AttributeValueMemberS{Value: chaveIdemAlarme(assinatura)},
+						"alarme_id":  &types.AttributeValueMemberS{Value: alarme.ID},
+						"assinatura": &types.AttributeValueMemberS{Value: assinatura},
+					},
+					ConditionExpression: aws.String("attribute_not_exists(PK)"),
+				},
+			},
+			// [2] O contador do limite.
 			{
 				Update: &types.Update{
 					TableName: aws.String(s.table),
@@ -266,23 +322,120 @@ func (s *DynamoDBStore) CriarAlarmeComLimite(ctx context.Context, alarme model.A
 			},
 		},
 	})
+	if err == nil {
+		return ResultadoCriacao{Alarme: alarme, Criado: true}, false, nil
+	}
+
+	var cancelado *types.TransactionCanceledException
+	if !errors.As(err, &cancelado) {
+		return ResultadoCriacao{}, false, err
+	}
+	motivos := cancelado.CancellationReasons
+	falhou := func(i int) bool {
+		return i < len(motivos) && motivos[i].Code != nil && *motivos[i].Code == "ConditionalCheckFailed"
+	}
+
+	// Identidade ja existente: devolve o alarme que ela aponta.
+	if falhou(1) {
+		existente, achou, err := s.buscarAlarmeDaIdentidade(ctx, alarme.UsuarioID, assinatura)
+		if err != nil {
+			return ResultadoCriacao{}, false, err
+		}
+		if achou {
+			return ResultadoCriacao{Alarme: existente, Criado: false}, false, nil
+		}
+		// Ponteiro orfao (alarme excluido ou removido): limpa com condicao no
+		// alarme_id lido, para nao apagar um ponteiro novo de outra requisicao.
+		if existente.ID == "" {
+			// O item desapareceu entre o cancelamento e a leitura: outra
+			// requisicao ja limpou. Repete e a transacao decide de novo.
+			return ResultadoCriacao{}, true, nil
+		}
+		if err := s.removerIdentidadeOrfa(ctx, alarme.UsuarioID, assinatura, existente.ID); err != nil {
+			return ResultadoCriacao{}, false, err
+		}
+		return ResultadoCriacao{}, true, nil
+	}
+
+	// Limite atingido = alarme e identidade liberaram (indices 0 e 1 sem
+	// falha) e o contador recusou.
+	if falhou(2) && !falhou(0) && !falhou(1) {
+		return ResultadoCriacao{}, false, ErrLimiteAtingido
+	}
+
+	// Qualquer outro cancelamento e falha real: sobe em vez de virar 200/400
+	// mentiroso.
+	return ResultadoCriacao{}, false, err
+}
+
+// chaveIdemAlarme devolve o SK do item de identidade de conteudo. O prefixo
+// ALARM_IDEM# nao colide com ALARM# (o begins_with da listagem filtra por
+// "ALARM#" e "ALARM_IDEM#..." nao casa com esse prefixo por causa do `_`).
+func chaveIdemAlarme(assinatura string) string {
+	return "ALARM_IDEM#" + assinatura
+}
+
+// buscarAlarmeDaIdentidade le o alarme apontado pelo item de identidade. O
+// terceiro retorno e false quando o ponteiro aponta para um alarme excluido
+// (ou inexistente) — nesse caso o segundo retorno traz o ponteiro orfao para a
+// limpeza condicional.
+func (s *DynamoDBStore) buscarAlarmeDaIdentidade(ctx context.Context, usuarioID, assinatura string) (model.Alarme, bool, error) {
+	out, err := s.client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(s.table),
+		Key: map[string]types.AttributeValue{
+			"PK": &types.AttributeValueMemberS{Value: "USER#" + usuarioID},
+			"SK": &types.AttributeValueMemberS{Value: chaveIdemAlarme(assinatura)},
+		},
+		ConsistentRead: aws.Bool(true),
+	})
 	if err != nil {
-		var canceled *types.TransactionCanceledException
-		if errors.As(err, &canceled) {
-			// TransactItems na ordem: [0]=Put do alarme, [1]=Update do contador.
-			// Limite atingido = Put liberou (Code "None") e o contador recusou.
-			motivos := canceled.CancellationReasons
-			if len(motivos) == 2 &&
-				motivos[1].Code != nil && *motivos[1].Code == "ConditionalCheckFailed" &&
-				motivos[0].Code != nil && *motivos[0].Code == "None" {
-				return ErrLimiteAtingido
-			}
-			for _, motivo := range motivos {
-				if motivo.Code != nil && *motivo.Code == "ConditionalCheckFailed" &&
-					motivo.Message != nil && strings.Contains(*motivo.Message, "total_alarmes") {
-					return ErrLimiteAtingido
-				}
-			}
+		return model.Alarme{}, false, err
+	}
+	idBruto, ok := out.Item["alarme_id"]
+	if !ok {
+		// Item sumiu entre o cancelamento e a leitura (outra requisicao limpou
+		// o orfao): o chamador repete e a transacao decide de novo.
+		return model.Alarme{}, false, nil
+	}
+	id, ok := idBruto.(*types.AttributeValueMemberS)
+	if !ok || id.Value == "" {
+		return model.Alarme{}, false, nil
+	}
+
+	alarme, err := s.BuscarAlarme(ctx, usuarioID, id.Value)
+	if err != nil {
+		if errors.Is(err, ErrNaoEncontrado) {
+			return model.Alarme{ID: id.Value}, false, nil
+		}
+		return model.Alarme{}, false, err
+	}
+	if alarme.Excluido {
+		return model.Alarme{ID: id.Value}, false, nil
+	}
+	return alarme, true, nil
+}
+
+// removerIdentidadeOrfa apaga o ponteiro que aponta para um alarme excluido.
+// A condicao no alarme_id garante que so remove o ponteiro daquele alarme: se
+// outra requisicao ja criou um alarme novo para a mesma assinatura, o ponteiro
+// dela fica intacto.
+func (s *DynamoDBStore) removerIdentidadeOrfa(ctx context.Context, usuarioID, assinatura, alarmeID string) error {
+	_, err := s.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: aws.String(s.table),
+		Key: map[string]types.AttributeValue{
+			"PK": &types.AttributeValueMemberS{Value: "USER#" + usuarioID},
+			"SK": &types.AttributeValueMemberS{Value: chaveIdemAlarme(assinatura)},
+		},
+		ConditionExpression: aws.String("alarme_id = :id"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":id": &types.AttributeValueMemberS{Value: alarmeID},
+		},
+	})
+	if err != nil {
+		var condErr *types.ConditionalCheckFailedException
+		if errors.As(err, &condErr) {
+			// Outra requisicao ja trocou/removeu o ponteiro: nada a fazer.
+			return nil
 		}
 		return err
 	}
