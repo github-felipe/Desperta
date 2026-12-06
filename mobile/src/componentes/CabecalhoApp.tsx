@@ -3,26 +3,44 @@ import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-na
 import { ALVO, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
 import { ProximoAlarme, rotuloDiaRelativo } from '../utils/formatar';
 
+/**
+ * Estado de conta do cabeçalho.
+ *
+ * O slot à esquerda das ações é **o mesmo** nos dois modos — nunca fica vazio e
+ * nunca muda de posição. Convidado: "Sincronizar" em `acentoTextoPlano`
+ * (convite, não alerta). Logado: "Sair" em `textoSecundario` (ação neutra).
+ * Hierarquia da tela: círculo laranja preenchido > texto laranja > texto cinza.
+ */
+export type ContaCabecalho = { modo: 'convidado' } | { modo: 'logado'; nome: string };
+
 interface CabecalhoAppProps {
-  nomeUsuario: string;
+  conta: ContaCabecalho;
   proximo: ProximoAlarme | null;
   aoAdicionar: () => void;
+  aoSincronizar: () => void;
   aoSair: () => void;
 }
 
 export function CabecalhoApp({
-  nomeUsuario,
+  conta,
   proximo,
   aoAdicionar,
+  aoSincronizar,
   aoSair,
 }: CabecalhoAppProps) {
   const tema = useTema();
   const { fontScale } = useWindowDimensions();
   const empilhado = fontScale > FATOR_REFLOW;
 
+  const convidado = conta.modo === 'convidado';
+
+  // "Convidado" entra no lugar exato onde entra o nome do usuário: é o badge
+  // inteiro, de graça, porque o slot já existia e já era lido. A palavra só
+  // aparece quando não há alarme agendado — com alarme marcado, a informação
+  // útil vence.
   const subtitulo = proximo
     ? `Próximo: ${rotuloDiaRelativo(proximo.quando)} ${proximo.alarme.horario} · ${proximo.alarme.rotulo}`
-    : `${nomeUsuario} · Todos desligados`;
+    : `${convidado ? 'Convidado' : conta.nome} · Todos desligados`;
 
   return (
     <View style={styles.container}>
@@ -43,12 +61,19 @@ export function CabecalhoApp({
 
       <View style={styles.acoes}>
         <Pressable
-          onPress={aoSair}
+          onPress={convidado ? aoSincronizar : aoSair}
           accessibilityRole="button"
-          accessibilityLabel="Sair da conta"
-          style={({ pressed }) => [styles.botaoSair, { opacity: pressed ? 0.6 : 1 }]}
+          accessibilityLabel={convidado ? 'Sincronizar alarmes' : 'Sair da conta'}
+          style={({ pressed }) => [styles.botaoConta, { opacity: pressed ? 0.6 : 1 }]}
         >
-          <Text style={[styles.textoSair, { color: tema.textoSecundario }]}>Sair</Text>
+          <Text
+            style={[
+              styles.textoConta,
+              { color: convidado ? tema.acentoTextoPlano : tema.textoSecundario },
+            ]}
+          >
+            {convidado ? 'Sincronizar' : 'Sair'}
+          </Text>
         </Pressable>
 
         <Pressable
@@ -96,15 +121,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
-  // O alvo é 48; o texto "Sair" não muda de tamanho, só a área ao redor.
-  botaoSair: {
+  // O alvo é 48; o texto não muda de tamanho, só a área ao redor. Vale para
+  // "Sincronizar" e "Sair" — é o mesmo slot nos dois modos.
+  botaoConta: {
     minHeight: ALVO,
     minWidth: ALVO,
     paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  textoSair: {
+  textoConta: {
     fontSize: tipografia.corpoMenor,
     fontWeight: '500',
   },

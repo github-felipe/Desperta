@@ -1,10 +1,11 @@
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Alert, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { buscarAlarme } from './src/api/alarmes';
 import { buscarPerfil } from './src/api/auth';
+import { SheetSincronizacao } from './src/componentes/SheetSincronizacao';
 import {
   apagarSessao,
   lerCacheAlarmes,
@@ -14,16 +15,20 @@ import {
 } from './src/servicos/armazenamento';
 import {
   cancelarSonecasDoAlarme,
-  cancelarTodaAgendaLocal,
   limparNotificacaoDoAlarme,
   reagendarAlarmeUnico,
+  sincronizarAgendaLocal,
 } from './src/servicos/agendaLocal';
+import { contarAlarmesLocais } from './src/servicos/alarmesLocal';
+import {
+  enviarParaConta,
+  listar as listarAlarmesDe,
+} from './src/servicos/repositorioAlarmes';
 import { registrarExpiraSessao } from './src/servicos/http';
 import { tokenExpirado } from './src/servicos/jwt';
 import { useTema } from './src/tema';
 import { TelaAlarmes } from './src/telas/TelaAlarmes';
 import { TelaDesafioAlarme } from './src/telas/TelaDesafioAlarme';
-import { TelaLogin } from './src/telas/TelaLogin';
 import { Alarme, Sessao } from './src/tipos';
 
 interface AlarmeTocando {
@@ -32,11 +37,29 @@ interface AlarmeTocando {
   modoTeste: boolean;
 }
 
+const AVISO_SAIU = 'Você saiu da conta. Seus alarmes continuam neste aparelho.';
+
+/**
+ * O app é local-first: abre em `TelaAlarmes` sem login.
+ *
+ * `sessao === null` é o modo convidado — o estado NORMAL, não um estado
+ * degradado. Login é opcional e vive num sheet, alcançado pelo slot
+ * "Sincronizar" do cabeçalho. Consequências que este arquivo assume:
+ *
+ * - não há `TelaLogin` em tela cheia nem gate: a única rota é a lista;
+ * - `verificando` só existe quando há token salvo a restaurar, então o convidado
+ *   pinta o primeiro frame direto (sem `ActivityIndicator`);
+ * - `sair()` NÃO cancela a agenda local — com login opcional, sair desligaria o
+ *   despertador de amanhã, que é o único bug que o usuário não perdoaria.
+ */
 export default function App() {
   const tema = useTema();
   const [sessao, setSessao] = useState<Sessao | null>(null);
   const [verificando, setVerificando] = useState(true);
   const [alarmeTocando, setAlarmeTocando] = useState<AlarmeTocando | null>(null);
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [avisoConta, setAvisoConta] = useState('');
+  const [pendentesEnvio, setPendentesEnvio] = useState(0);
   const sessaoRef = useRef<Sessao | null>(null);
   // Sinaliza que o 401 global já derrubou a sessão: o restore não pode
   // ressuscitar a sessão antiga com o usuário do cache.
@@ -74,20 +97,33 @@ export default function App() {
         }
       }
 
+      // Sem token: convidado. A lista local já pode ser pintada — este
+      // `setVerificando(false)` é o que evita o spinner de abertura.
       setVerificando(false);
     }
     restaurar();
   }, []);
 
-  // 401 em qualquer requisição autenticada → limpa a sessão e volta ao login.
-  useEffect(() => {
-    registrarExpiraSessao(() => {
-      sessaoInvalidada.current = true;
-      apagarSessao().catch(() => {});
-      setAlarmeTocando(null);
-      setSessao(null);
-    });
-    return () => registrarExpiraSessao(null);
+  // Alarme do modo convidado precisa do desafio funcionando antes de qualquer
+  // conta existir: lê do cache local (e, com sessão, revalida pela API).
+  const abrirDoAlarme = useCallback(async (alarmeId: string) => {
+    const atual = sessaoRef.current;
+    if (atual) {
+      try {
+        const fresco = await buscarAlarme(atual, alarmeId);
+        if (fresco && !fresco.excluido) {
+          setAlarmeTocando({ alarme: fresco, modoTeste: false });
+          return;
+        }
+      } catch {
+        // segue para o cache
+      }
+    }
+    const emCache = await lerCacheAlarmes();
+    const encontrado = emCache.find((a) => a.id === alarmeId);
+    if (encontrado) {
+      setAlarmeTocando({ alarme: encontrado, modoTeste: false });
+    }
   }, []);
 
   useEffect(() => {
@@ -97,8 +133,7 @@ export default function App() {
 
     // Ciclo de vida da soneca: ao TOCAR, o trigger já foi consumido; o
     // contador do dia NÃO é zerado aqui — o ciclo novo é do disparo do
-    // despertador. Zerar na soneca devolveria o limite cheio a cada toque e o
-    // limite viraria decorativo.
+    // despertador. Zerar na soneca devolveria o limite cheio a cada toque.
     const aoReceber = Notifications.addNotificationReceivedListener((notificacao) => {
       const { alarmeId, tipo } = notificacao.request.content.data ?? {};
       if (typeof alarmeId !== 'string') return;
@@ -109,29 +144,6 @@ export default function App() {
       // Disparo real = ciclo novo.
       zerarSonecas(alarmeId).catch(() => {});
     });
-
-    async function abrirDoAlarme(alarmeId: string) {
-      const atual = sessaoRef.current;
-      // Revalida pela API antes de abrir o desafio: o cache pode estar velho
-      // (horário/desafios editados em outro aparelho, alarme desativado). Se a
-      // rede falhar, usa o cache — melhor abrir com dados antigos do que não tocar.
-      if (atual) {
-        try {
-          const fresco = await buscarAlarme(atual, alarmeId);
-          if (fresco && !fresco.excluido) {
-            setAlarmeTocando({ alarme: fresco, modoTeste: false });
-            return;
-          }
-        } catch {
-          // segue para o cache
-        }
-      }
-      const emCache = await lerCacheAlarmes();
-      const encontrado = emCache.find((a) => a.id === alarmeId);
-      if (encontrado) {
-        setAlarmeTocando({ alarme: encontrado, modoTeste: false });
-      }
-    }
 
     const sub = Notifications.addNotificationResponseReceivedListener((resposta) => {
       const alarmeId = resposta.notification.request.content.data?.alarmeId;
@@ -154,11 +166,82 @@ export default function App() {
       aoReceber.remove();
       sub.remove();
     };
+  }, [abrirDoAlarme]);
+
+  // 401 em qualquer requisição autenticada → CONVIDADO, não "login
+  // obrigatório". A sessão morreu, os alarmes do aparelho não; a faixa explica
+  // e o despertador de amanhã segue agendado.
+  useEffect(() => {
+    registrarExpiraSessao(() => {
+      sessaoInvalidada.current = true;
+      apagarSessao().catch(() => {});
+      setAlarmeTocando(null);
+      setSessao(null);
+      setSheetAberto(false);
+      setAvisoConta(AVISO_SAIU);
+    });
+    return () => registrarExpiraSessao(null);
   }, []);
 
-  async function entrou(nova: Sessao) {
+  async function reenviarPendentes(para: Sessao | null) {
+    if (!para) return;
+    const resultado = await enviarParaConta(para);
+    setPendentesEnvio(resultado.pendentes);
+  }
+
+  async function entrou(nova: Sessao, enviarQuantos: number) {
     await salvarSessao(JSON.stringify(nova));
+    sessaoInvalidada.current = false;
     setSessao(nova);
+    setSheetAberto(false);
+    setAvisoConta('');
+
+    if (enviarQuantos > 0) {
+      const resultado = await enviarParaConta(nova, () => {
+        // O progresso por item é do sheet; fechado, o resultado vem pela faixa.
+      });
+      setPendentesEnvio(resultado.pendentes);
+      if (resultado.pendentes === 0) {
+        AccessibilityInfo.announceForAccessibility(
+          `Sincronizado. Seus ${resultado.enviados} ${
+            resultado.enviados === 1 ? 'alarme está' : 'alarmes estão'
+          } na nuvem.`,
+        );
+      }
+    }
+    // Re-sincroniza a agenda com a lista unificada (remotos + o que ficou
+    // local) para nenhum alarme ficar sem trigger depois da troca de fonte.
+    const lista = await listarAlarmesDe(nova).catch(() => null);
+    if (lista) {
+      await sincronizarAgendaLocal(lista);
+    }
+  }
+
+  function pedirSair() {
+    AlertConfirmarSaida(() => {
+      void sair();
+    });
+  }
+
+  async function sair() {
+    // Sair NÃO cancela a agenda local. A lista do aparelho continua e os
+    // triggers seguem; sem isso o despertador de amanhã morreria porque o
+    // usuário trocou de conta.
+    await apagarSessao();
+    setAlarmeTocando(null);
+    setSessao(null);
+    setSheetAberto(false);
+    setAvisoConta('');
+
+    // Volta a agendar a partir do que está no aparelho: os alarmes que vieram
+    // da conta continuam no cache e passam a ser locais.
+    const cache = await lerCacheAlarmes();
+    if (cache.length > 0) {
+      await sincronizarAgendaLocal(cache);
+    }
+    AccessibilityInfo.announceForAccessibility(
+      'Você saiu. Seus alarmes continuam neste aparelho.',
+    );
   }
 
   async function concluirAlarme() {
@@ -175,17 +258,14 @@ export default function App() {
     ]);
   }
 
-  async function sair() {
-    // Sair não pode deixar o despertador do usuário deslogado agendado no
-    // aparelho — nem notificações pendentes nem a apresentada na central.
-    await cancelarTodaAgendaLocal();
-    if (alarmeTocando) {
-      await limparNotificacaoDoAlarme(alarmeTocando.alarme.id);
-    }
-    await apagarSessao();
-    setAlarmeTocando(null);
-    setSessao(null);
-  }
+  // Pendência de envio sobrevive a fechar o app: reavalia na abertura.
+  useEffect(() => {
+    contarAlarmesLocais().then((n) => {
+      if (n > 0 && sessaoRef.current) {
+        setPendentesEnvio(n);
+      }
+    });
+  }, []);
 
   return (
     <SafeAreaProvider>
@@ -193,6 +273,7 @@ export default function App() {
         <StatusBar style={tema.escuro ? 'light' : 'dark'} />
 
         {verificando ? (
+          // Só chega aqui quem TEM token salvo. O convidado cai direto na lista.
           <View style={styles.centro}>
             <ActivityIndicator size="large" color={tema.acento} />
           </View>
@@ -205,17 +286,41 @@ export default function App() {
             modoTeste={alarmeTocando.modoTeste}
             aoConcluir={concluirAlarme}
           />
-        ) : !sessao ? (
-          <TelaLogin aoEntrar={entrou} />
         ) : (
           <TelaAlarmes
             sessao={sessao}
             aoTestarAlarme={(alarme) => setAlarmeTocando({ alarme, modoTeste: true })}
-            aoSair={sair}
+            aoAdicionarConta={() => setSheetAberto(true)}
+            aoSair={pedirSair}
+            avisoConta={avisoConta}
+            aoDispensarAvisoConta={() => {
+              setAvisoConta('');
+              setSheetAberto(true);
+            }}
+            pendentesEnvio={pendentesEnvio}
+            aoReenviarPendentes={() => void reenviarPendentes(sessaoRef.current)}
           />
         )}
+
+        <SheetSincronizacao
+          visivel={sheetAberto}
+          aoFechar={() => setSheetAberto(false)}
+          aoEntrar={entrou}
+        />
       </SafeAreaView>
     </SafeAreaProvider>
+  );
+}
+
+/** Alert nativo do logout — "Sair" não é destrutivo e não é pintado de vermelho. */
+function AlertConfirmarSaida(aoConfirmar: () => void): void {
+  Alert.alert(
+    'Sair da conta?',
+    'Seus alarmes continuam neste aparelho. O despertador segue funcionando.',
+    [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Sair', onPress: aoConfirmar },
+    ],
   );
 }
 

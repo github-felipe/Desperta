@@ -42,6 +42,9 @@ ok = rodar('Compilando TypeScript das camadas de lógica', 'npx', [
   'tsc',
   'src/servicos/agendaLocal.ts',
   'src/servicos/armazenamento.ts',
+  'src/servicos/alarmesLocal.ts',
+  'src/servicos/repositorioAlarmes.ts',
+  'src/api/alarmes.ts',
   'src/utils/formatar.ts',
   'src/utils/listaAlarmes.ts',
   'src/desafios/gerador.ts',
@@ -64,6 +67,13 @@ ok = rodar('Gerador de desafios', 'node', [
 // 3. Agenda/soneca: mocks de expo-notifications e AsyncStorage.
 ok = rodar('Agenda local e limite de sonecas', 'node', [
   'scripts/harness-agenda.cjs',
+  saida,
+]) && ok;
+
+// 3a. Modo convidado: alarme agenda e toca sem sessão nenhuma; migração
+//     explícita sobe os locais sem perder o que falha.
+ok = rodar('Modo convidado (agendar sem sessão)', 'node', [
+  'scripts/harness-convidado.cjs',
   saida,
 ]) && ok;
 

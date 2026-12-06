@@ -9,14 +9,8 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import {
-  criarAlarme,
-  editarAlarme,
-  excluirAlarme,
-  listarAlarmes,
-} from '../api/alarmes';
 import { Botao } from '../componentes/Botao';
-import { CabecalhoApp } from '../componentes/CabecalhoApp';
+import { CabecalhoApp, type ContaCabecalho } from '../componentes/CabecalhoApp';
 import { FormularioAlarme } from '../componentes/FormularioAlarme';
 import {
   estadoAlarmeExato,
@@ -26,15 +20,24 @@ import {
 import type { EstadoAlarmeExato, ResultadoAgenda } from '../servicos/agendaLocal';
 import { lerCacheAlarmes, salvarCacheAlarmes } from '../servicos/armazenamento';
 import { ehAborto, mensagemDe } from '../servicos/http';
+import { criar, editar, excluir, listar } from '../servicos/repositorioAlarmes';
 import { comAtivo, reverterAtivo } from '../utils/listaAlarmes';
 import { ALVO, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
 import { Alarme, criarAlarmePadrao, DadosAlarme, Sessao } from '../tipos';
 import { formatarDiasResumo, proximoAlarme } from '../utils/formatar';
 
 interface TelaAlarmesProps {
-  sessao: Sessao;
+  /** `null` = modo convidado. A tela funciona igual; só a fonte de dados muda. */
+  sessao: Sessao | null;
   aoTestarAlarme: (alarme: Alarme) => void;
+  aoAdicionarConta: () => void;
   aoSair: () => void;
+  /** Faixa de conta (401 / logout): motivo já resolvido pelo App. */
+  avisoConta?: string;
+  aoDispensarAvisoConta?: () => void;
+  /** Alarmes que ficaram no aparelho porque o envio para a conta falhou. */
+  pendentesEnvio?: number;
+  aoReenviarPendentes?: () => void;
 }
 
 function textoDesafios(alarme: Alarme): string {
@@ -53,13 +56,25 @@ function metaDoAlarme(alarme: Alarme): string {
   return partes.join(' · ');
 }
 
-export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps) {
+export function TelaAlarmes({
+  sessao,
+  aoTestarAlarme,
+  aoAdicionarConta,
+  aoSair,
+  avisoConta,
+  aoDispensarAvisoConta,
+  pendentesEnvio = 0,
+  aoReenviarPendentes,
+}: TelaAlarmesProps) {
   const tema = useTema();
   const { fontScale } = useWindowDimensions();
   const empilhado = fontScale > FATOR_REFLOW;
+  const convidado = sessao === null;
 
   const [alarmes, setAlarmes] = useState<Alarme[]>([]);
-  const [carregando, setCarregando] = useState(true);
+  // Convidado lê do aparelho: não há o que buscar, então não há spinner de
+  // abertura. A lista (ou o vazio) já está pintada no primeiro frame.
+  const [carregando, setCarregando] = useState(!convidado);
   const [erro, setErro] = useState('');
   const [alarmeExato, setAlarmeExato] = useState<EstadoAlarmeExato | null>(null);
   const [pedindoExato, setPedindoExato] = useState(false);
@@ -74,7 +89,7 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
   // sobrescrever a lista atual — é a corrida de fetch clássica.
   const requisicaoAtual = useRef(0);
   const emVoo = useRef<AbortController | null>(null);
-  /** Última lista recebida da API — o retry da agenda não precisa de nova request. */
+  /** Última lista recebida — o retry da agenda não precisa de nova request. */
   const ultimaLista = useRef<Alarme[]>([]);
   /**
    * Espelho da lista visível: o guarda de cache precisa saber se a tela já tem
@@ -90,7 +105,11 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
 
   async function aplicarESincronizar(lista: Alarme[]) {
     aplicarLista(lista);
-    await salvarCacheAlarmes(lista);
+    // O cache é do modo logado: no convidado a fonte já é o aparelho e gravar
+    // aqui faria o cache envelhecer por cima dos dados locais.
+    if (!convidado) {
+      await salvarCacheAlarmes(lista);
+    }
     // O retorno é a única forma de a tela saber que parte da agenda não foi
     // agendada; descartá-lo (como era) escondia a falha parcial do usuário.
     setAgenda(await sincronizarAgendaLocal(lista));
@@ -111,18 +130,27 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
     const controlador = new AbortController();
     emVoo.current = controlador;
 
-    setCarregando(true);
+    // No convidado não existe estado de carregamento: a leitura é local.
+    if (!convidado) {
+      setCarregando(true);
+    }
     setErro('');
     try {
-      const lista = await listarAlarmes(sessao, controlador.signal);
+      const lista = await listar(sessao, controlador.signal);
       if (minha !== requisicaoAtual.current) {
         return; // resposta obsoleta
       }
       aplicarLista(lista);
-      await salvarCacheAlarmes(lista);
+      if (!convidado) {
+        await salvarCacheAlarmes(lista);
+      }
       setAgenda(await sincronizarAgendaLocal(lista));
     } catch (e) {
       if (ehAborto(e) || minha !== requisicaoAtual.current) {
+        return;
+      }
+      // "Erro de rede" não existe no convidado: não há requisição a falhar.
+      if (convidado) {
         return;
       }
       setErro(mensagemDe(e));
@@ -136,7 +164,7 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
         aplicarLista(cache);
       }
     } finally {
-      if (minha === requisicaoAtual.current) {
+      if (minha === requisicaoAtual.current && !convidado) {
         setCarregando(false);
       }
     }
@@ -158,7 +186,7 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
     // já foi aplicada, esta escrita otimista desfaria o trabalho dela.
     aplicarLista(comAtivo(naTela.current, alarme.id, novoAtivo));
     try {
-      await editarAlarme(sessao, alarme.id, {
+      await editar(sessao, alarme, {
         rotulo: alarme.rotulo,
         horario: alarme.horario,
         dias_semana: alarme.dias_semana,
@@ -180,21 +208,21 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
   }
 
   async function salvarNovo(dados: DadosAlarme) {
-    await criarAlarme(sessao, dados);
+    await criar(sessao, dados);
     setCadastrando(false);
     await carregar();
   }
 
   async function salvarEdicao(dados: DadosAlarme) {
     if (!editando) return;
-    await editarAlarme(sessao, editando.id, dados);
+    await editar(sessao, editando, dados);
     setEditando(null);
     await carregar();
   }
 
   async function removerEditado() {
     if (!editando) return;
-    await excluirAlarme(sessao, editando.id);
+    await excluir(sessao, editando);
     setEditando(null);
     await carregar();
   }
@@ -202,7 +230,8 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
   // Android 14+ deixa o usuário revogar "Alarmes e lembretes". Sem a permissão
   // o sistema entrega o trigger como inexato (`bestEffort`) e o toque atrasa sob
   // Doze — e a API **não** falha, só degrada. Daí o estado ser lido e exibido
-  // com ação, em vez de assumir que `delivery: 'alarmClock'` basta.
+  // com ação, em vez de assumir que `delivery: 'alarmClock'` basta. Vale nos
+  // dois modos: é do APARELHO, não da conta.
   useEffect(() => {
     let ativo = true;
     estadoAlarmeExato()
@@ -227,8 +256,11 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
     }
   }
 
+  const conta: ContaCabecalho = convidado
+    ? { modo: 'convidado' }
+    : { modo: 'logado', nome: sessao.usuario.nome };
   const proximo = proximoAlarme(alarmes);
-  const erroSemDados = Boolean(erro) && alarmes.length === 0;
+  const erroSemDados = !convidado && Boolean(erro) && alarmes.length === 0;
   // Regra de coexistência do card 4: R3 e R6 não empilham. R6 é falha
   // consumada; R3 é degradação reversível com ação — quando os dois estão
   // ativos, R3 desce para uma linha discreta em vez de duas caixas iguais.
@@ -331,14 +363,25 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
         </View>
       );
     } else {
+      // O estado vazio É o onboarding: nenhuma menção a conta, nenhuma
+      // promessa. Só o caminho para criar o primeiro despertador — e agora ele
+      // está no centro, não só no "+" do canto.
       vazio = (
         <View style={styles.vazio}>
           <Text style={[styles.vazioTitulo, { color: tema.texto }]}>
             Nenhum alarme configurado
           </Text>
           <Text style={[styles.vazioSub, { color: tema.textoSecundario }]}>
-            Toque no botão + acima para criar seu primeiro despertador com desafios.
+            Toque no botão + acima ou no botão abaixo para criar seu primeiro despertador com
+            desafios.
           </Text>
+          <View style={styles.vazioBotao}>
+            <Botao
+              rotulo="Criar despertador"
+              variante="secundario"
+              aoTocar={() => setCadastrando(true)}
+            />
+          </View>
         </View>
       );
     }
@@ -347,9 +390,10 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
   return (
     <View style={[styles.tela, { backgroundColor: tema.fundo }]}>
       <CabecalhoApp
-        nomeUsuario={sessao.usuario.nome}
+        conta={conta}
         proximo={proximo}
         aoAdicionar={() => setCadastrando(true)}
+        aoSincronizar={aoAdicionarConta}
         aoSair={aoSair}
       />
 
@@ -398,7 +442,7 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
 
       {/* R6: falha parcial da agenda. Sem isto o usuário acha que o alarme está
           agendado e ele simplesmente não toca. `assertive`: falha consumada não
-          espera a fila de anúncio. */}
+          espera a fila de anúncio. Vale nos dois modos — é do aparelho. */}
       {agendaComProblema && agenda ? (
         <View
           accessibilityRole="alert"
@@ -475,6 +519,53 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
         </Pressable>
       ) : null}
 
+      {/* Faixa de conta: 401 ou logout. Gramática do aviso de cache, sem
+          vermelho — sessão expirada é evento de conta, não falha do usuário, e
+          nunca pode custar o despertador da manhã seguinte. */}
+      {avisoConta ? (
+        <View style={styles.avisoCache}>
+          <Text
+            accessibilityLiveRegion="polite"
+            style={[styles.avisoCacheTexto, { color: tema.textoSecundario }]}
+          >
+            {avisoConta}
+          </Text>
+          <Pressable
+            onPress={aoDispensarAvisoConta}
+            accessibilityRole="button"
+            accessibilityLabel="Fechar aviso"
+            style={styles.alvoSincronizar}
+          >
+            <Text style={[styles.avisoLink, { color: tema.acentoTextoPlano }]}>Sincronizar</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Falha parcial do upload: aviso periférico de sync, sem ícone e sem
+          `alert` — o dado local está íntegro, só não subiu. */}
+      {pendentesEnvio > 0 && !avisoConta ? (
+        <View style={styles.avisoCache}>
+          <Text
+            accessibilityLiveRegion="polite"
+            style={[styles.avisoCacheTexto, { color: tema.textoSecundario }]}
+          >
+            {pendentesEnvio === 1
+              ? '1 alarme não foi enviado.'
+              : `${pendentesEnvio} alarmes não foram enviados.`}
+          </Text>
+          <Pressable
+            onPress={aoReenviarPendentes}
+            accessibilityRole="button"
+            accessibilityLabel="Enviar os alarmes que faltam"
+            style={styles.alvoSincronizar}
+          >
+            <Text style={[styles.avisoLink, { color: tema.acentoTextoPlano }]}>
+              Tentar de novo
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {/* Com dados em cache + falha de rede: a lista continua e o aviso fica
           discreto, sem competir com o conteúdo. */}
       {erro && !erroSemDados ? (
@@ -500,7 +591,7 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
         data={alarmes}
         keyExtractor={(item) => item.id}
         refreshing={carregando}
-        onRefresh={carregar}
+        onRefresh={convidado ? undefined : carregar}
         contentContainerStyle={[styles.lista, alarmes.length === 0 && styles.listaVazia]}
         renderItem={({ item, index }) => renderItem(item, index)}
         ListEmptyComponent={vazio}
