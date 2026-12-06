@@ -100,7 +100,7 @@ func TestFileStoreRoundTripTodosOsCampos(t *testing.T) {
 	if err := store.CriarUsuario(ctx, usuario); err != nil {
 		t.Fatalf("criar usuario: %v", err)
 	}
-	if err := store.CriarAlarmeComLimite(ctx, alarme, 30); err != nil {
+	if _, err := store.CriarAlarmeComLimite(ctx, alarme, 30); err != nil {
 		t.Fatalf("criar alarme: %v", err)
 	}
 

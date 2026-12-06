@@ -47,8 +47,12 @@ func TestLimiteAlarmesNaoEhBypassavelPorCorrida(t *testing.T) {
 	srv := novoServidorTeste(t)
 	token := registrarUsuario(t, srv, "Corrida", "corrida@teste.com", "segredo123")
 
+	// Conteudo distinto por alarme: o POST e idempotente por conteudo, entao 29
+	// payloads iguais seriam 1 alarme + 28 replays (200) e o teste nao encheria
+	// a conta — mediria a idempotencia em vez da corrida do limite.
 	for i := 0; i < 29; i++ {
-		rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token, corpoAlarmeMinimo("06:30"))
+		rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token,
+			map[string]any{"rotulo": fmt.Sprintf("Cheio %02d", i), "horario": "06:30"})
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("criacao %d esperava 201, recebeu %d: %s", i+1, rr.Code, rr.Body.String())
 		}
@@ -63,9 +67,12 @@ func TestLimiteAlarmesNaoEhBypassavelPorCorrida(t *testing.T) {
 	)
 	for i := 0; i < concorrentes; i++ {
 		wg.Add(1)
-		go func() {
+		go func(n int) {
 			defer wg.Done()
-			rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token, corpoAlarmeMinimo("07:00"))
+			// Conteudo distinto por concorrente: o alvo e a corrida na ultima
+			// vaga do limite, nao o dedupe por conteudo.
+			rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token,
+				map[string]any{"rotulo": fmt.Sprintf("Corrida %02d", n), "horario": "07:00"})
 			mu.Lock()
 			defer mu.Unlock()
 			switch rr.Code {
@@ -76,7 +83,7 @@ func TestLimiteAlarmesNaoEhBypassavelPorCorrida(t *testing.T) {
 			default:
 				t.Errorf("status inesperado na corrida: %d %s", rr.Code, rr.Body.String())
 			}
-		}()
+		}(i)
 	}
 	wg.Wait()
 
@@ -434,10 +441,12 @@ func TestRemoverLiberaVagaNoLimite(t *testing.T) {
 	srv := novoServidorTeste(t)
 	token := registrarUsuario(t, srv, "Ciclo", "ciclo@teste.com", "segredo123")
 
-	// Enche o limite e remove tudo.
+	// Enche o limite e remove tudo. Conteudo distinto: 30 payloads iguais seriam
+	// 1 alarme + 29 replays desde que o POST virou idempotente por conteudo.
 	ids := make([]string, 0, 30)
 	for i := 0; i < 30; i++ {
-		rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token, corpoAlarmeMinimo("06:30"))
+		rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token,
+			map[string]any{"rotulo": fmt.Sprintf("Ciclo %02d", i), "horario": "06:30"})
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("criacao %d esperava 201, recebeu %d", i+1, rr.Code)
 		}
@@ -451,7 +460,8 @@ func TestRemoverLiberaVagaNoLimite(t *testing.T) {
 
 	// Com 0 alarmes ativos, criar tem que funcionar de novo — 30 vezes.
 	for i := 0; i < 30; i++ {
-		rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token, corpoAlarmeMinimo("08:00"))
+		rr := fazerReq(t, srv, http.MethodPost, "/v1/alarmes", token,
+			map[string]any{"rotulo": fmt.Sprintf("Recria %02d", i), "horario": "08:00"})
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("recriacao %d apos esvaziar a conta esperava 201, recebeu %d: %s",
 				i+1, rr.Code, rr.Body.String())
