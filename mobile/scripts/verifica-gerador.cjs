@@ -84,6 +84,12 @@ for (const tipo of ['aritmetica', 'equacao_1_grau', 'equacao_2_grau']) {
 
 let falhas = 0;
 let totalAmostras = 0;
+// A invariante que o campo de resposta (card B2-A) usa como portão: se uma
+// questão tem resposta inteira, o campo recusa separador decimal. O campo está
+// certo em confiar nisso só enquanto isto aqui for verdade — então é aqui que a
+// invariante é medida, e não só comentada no arquivo da tela.
+let naoInteiras = 0;
+const exemplosNaoInteiras = [];
 for (const base of casos) {
   let ident = 0;
   let imposs = 0;
@@ -95,6 +101,12 @@ for (const base of casos) {
       tipo: base.tipo, dificuldade: base.dificuldade, opcoes: base.opcoes,
     });
     totalAmostras++;
+    if (!Number.isInteger(q.resposta)) {
+      naoInteiras++;
+      if (exemplosNaoInteiras.length < 3) {
+        exemplosNaoInteiras.push(`${base.tipo}/${base.dificuldade} "${q.enunciado}" -> ${q.resposta}`);
+      }
+    }
     if (base.tipo === 'aritmetica') {
       const real = avaliarAritmetica(q.enunciado);
       if (real !== q.resposta) {
@@ -134,4 +146,11 @@ for (const base of casos) {
 }
 
 console.log(`\n>>> ${falhas} combinacao(oes) com defeito | ${totalAmostras} questoes verificadas`);
+if (naoInteiras > 0) {
+  console.log(`FALHA invariante de resposta inteira: ${naoInteiras} de ${totalAmostras} questoes com resposta nao-inteira — o campo de resposta (B2-A) tranca o decimal com base nisso e passaria a recusar a resposta certa.`);
+  exemplosNaoInteiras.forEach((e) => console.log('        ' + e));
+  falhas++;
+} else {
+  console.log(`OK    toda resposta e inteira (${totalAmostras} questoes) — invariante do campo de resposta (B2-A)`);
+}
 process.exit(falhas === 0 ? 0 : 1);
