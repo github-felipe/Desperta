@@ -80,9 +80,28 @@ Protegidas por `Authorization: Bearer <jwt>`: `GET /v1/me` e todo `/v1/alarmes`.
   duplicado, 413 corpo grande, 429 rate limit, 503 falha de infraestrutura).
 - **`PUT /v1/alarmes/{id}` faz merge:** campo omitido preserva o valor gravado.
   Enviar `null` explícito não é suportado — omita o campo para preservar.
+- **`POST /v1/alarmes` é idempotente por conteúdo.** Se o usuário já tem um
+  alarme **ativo** com a mesma assinatura de conteúdo, nada é gravado: a
+  resposta é **200** com o registro que já existia, **mesmo `id`** da primeira
+  chamada. Conteúdo novo responde **201**. Reenviar o mesmo alarme (retry de
+  rede, relogin do modo convidado, duas abas) não duplica na conta.
+  - A assinatura é o SHA-256 de: `horario`, `rotulo`, `dias_semana` (sem ordem),
+    `desafios` (categoria, tipo, quantidade, dificuldade e `opcoes`, sem ordem e
+    sem o `id` de cada desafio), `audio`, `audio_nome`, `soneca_minutos` e
+    `limite_sonecas`. Ficam **fora**: `id`/`usuario_id`/`criado_em`/
+    `atualizado_em` (do servidor) e `ativo`/`excluido` (estado, não identidade).
+  - Consequência deliberada: **dois despertadores com o mesmo conteúdo são o
+    mesmo alarme.** Se quiser dois às 06:00 iguais, diferencie o rótulo — dois
+    idênticos seriam indistinguíveis na tela e o app já os deduplicava na
+    leitura; a diferença é que agora o servidor também deduplica na escrita.
+  - Apagar e recriar o mesmo conteúdo funciona (`201`, id novo). Duplicatas já
+    gravadas antes desta regra **não são apagadas** — o próximo POST adota a
+    identidade do mais antigo e devolve esse, sem criar uma terceira.
 - **Limite de 30 alarmes por conta**, contando apenas os não excluídos. A
   checagem e a gravação acontecem na mesma operação do store, então criação
-  concorrente não fura o limite.
+  concorrente não fura o limite. A conferência de conteúdo vem **antes** do
+  limite: reenviar um alarme que a conta já tem não consome vaga nem responde
+  "limite atingido".
 - **Exclusão é lógica no armazenamento, mas invisível pela API:** `DELETE` marca
   `excluido=true` e devolve 200; depois disso, `GET`, `PUT` e `DELETE` do mesmo
   id respondem **404** — o mesmo que um id inexistente. Não há rota pública que
@@ -149,6 +168,45 @@ aws dynamodb update-item \
 Sem o backfill, essas contas continuam sujeitas ao overrun do limite — a
 correção vale integralmente apenas para contas novas. O que **não** acontece mais
 sem backfill é perder exclusão: o `DELETE` grava `excluido=true` em qualquer conta.
+
+### Idempotência por conteúdo no DynamoDB — item `ALARM_IDEM#`
+
+A mesma transação que grava o alarme também grava um item de identidade:
+
+```
+PK = USER#<id>
+SK = ALARM_IDEM#<sha256 do conteúdo>
+alarme_id  = <id do alarme que criou o item>
+assinatura = <o hash, para inspeção>
+criado_em  = <criado_em do alarme dono>
+```
+
+O `Put` desse item tem `attribute_not_exists(PK)`: se ele já existe, a transação
+inteira é cancelada e o alarme apontado volta como `200`. É o que garante "só um
+passa" entre requisições concorrentes — um GSI não serve porque não participa de
+transação (duas requisições consultariam o índice antes de qualquer escrita e
+ambas veriam "não existe").
+
+O item **sobrevive ao `DELETE`** do alarme: apagar no `DELETE` deixaria uma janela
+em que o alarme sumiu mas o item ainda existe, e um POST concorrente recriaria o
+alarme apagado. Quem reencontra um item apontando para alarme excluído (ou cuja
+assinatura não confere mais, por causa de um `PUT`) remove o item com condição no
+`alarme_id` e repete a transação. `PUT` também move o item para a assinatura nova.
+
+O prefixo `ALARM_IDEM#` não colide com `ALARM#`: a listagem filtra por
+`begins_with(SK, "ALARM#")` e o `_` vem antes do `#`.
+
+> **Não "limpe" itens `ALARM_IDEM#` em massa.** Um item órfão é inofensivo (o
+> próximo POST o remove e recria), mas apagar todos também é: o pior caso é a
+> conta voltar a aceitar um POST duplicado até a identidade ser reescrita. Não
+> edite `alarme_id` à mão — a condição de remoção depende dele.
+
+Itens de identidade **não existem** para alarmes gravados antes desta correção.
+Para essas contas o servidor varre a lista de alarmes ativos (≤ 30, uma `Query`)
+quando o item não existe e **adota** o mais antigo com a mesma assinatura em vez
+de criar um irmão. Nada é apagado: duplicatas preexistentes ficam com o usuário;
+o servidor só para de criar mais. O mesmo vale para o `FileStore`, que deriva a
+identidade varrendo o mapa e portanto enxerga o legado sem tratamento especial.
 
 ## `opcoes` de desafio — política para alarmes legados
 

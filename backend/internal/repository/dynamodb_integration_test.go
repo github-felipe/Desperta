@@ -35,8 +35,12 @@ func TestDynamoDBContadorDeAlarmes(t *testing.T) {
 	const limite = 30
 	ids := make([]string, 0, limite)
 	for i := 0; i < limite; i++ {
+		// Conteudo distinto por alarme: o POST e idempotente por conteudo desde a
+		// correcao do D1, entao 30 payloads iguais dariam 1 alarme + 29 replays e
+		// o contador nunca chegaria a 30 — o teste mediria dedupe, nao limite.
 		a := alarmeTeste(usuarioID, "alm_"+strconv.Itoa(i))
-		if err := store.CriarAlarmeComLimite(ctx, a, limite); err != nil {
+		a.Rotulo = "Alarme " + strconv.Itoa(i)
+		if _, err := store.CriarAlarmeComLimite(ctx, a, limite); err != nil {
 			t.Fatalf("criar alarme %d: %v", i+1, err)
 		}
 		ids = append(ids, a.ID)
@@ -47,7 +51,7 @@ func TestDynamoDBContadorDeAlarmes(t *testing.T) {
 	}
 
 	// No limite: criar tem de ser recusado.
-	if err := store.CriarAlarmeComLimite(ctx, alarmeTeste(usuarioID, "alm_excedente"), limite); !errors.Is(err, repository.ErrLimiteAtingido) {
+	if _, err := store.CriarAlarmeComLimite(ctx, alarmeTeste(usuarioID, "alm_excedente"), limite); !errors.Is(err, repository.ErrLimiteAtingido) {
 		t.Fatalf("no limite, criar deveria devolver ErrLimiteAtingido, veio %v", err)
 	}
 
@@ -65,7 +69,7 @@ func TestDynamoDBContadorDeAlarmes(t *testing.T) {
 	}
 
 	// E a vaga liberada tem de ser utilizavel: o defeito original travava em 30.
-	if err := store.CriarAlarmeComLimite(ctx, alarmeTeste(usuarioID, "alm_novo_apos_delete"), limite); err != nil {
+	if _, err := store.CriarAlarmeComLimite(ctx, alarmeTeste(usuarioID, "alm_novo_apos_delete"), limite); err != nil {
 		t.Fatalf("criar apos excluir deveria liberar vaga, veio %v", err)
 	}
 	if got := lerContador(t, ctx, cli, tabela, usuarioID); got != limite {
