@@ -9,7 +9,12 @@ import {
 } from '../api/alarmes';
 import { CabecalhoApp } from '../componentes/CabecalhoApp';
 import { FormularioAlarme } from '../componentes/FormularioAlarme';
-import { sincronizarAgendaLocal, alarmeExatoPermitido } from '../servicos/agendaLocal';
+import {
+  estadoAlarmeExato,
+  solicitarAlarmeExato,
+  sincronizarAgendaLocal,
+} from '../servicos/agendaLocal';
+import type { EstadoAlarmeExato } from '../servicos/agendaLocal';
 import { lerCacheAlarmes, salvarCacheAlarmes } from '../servicos/armazenamento';
 import { ehAborto, mensagemDe } from '../servicos/http';
 import { useTema } from '../tema';
@@ -36,7 +41,8 @@ export function TelaAlarmes({
   const [alarmes, setAlarmes] = useState<Alarme[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState('');
-  const [semAlarmeExato, setSemAlarmeExato] = useState(false);
+  const [alarmeExato, setAlarmeExato] = useState<EstadoAlarmeExato | null>(null);
+  const [pedindoExato, setPedindoExato] = useState(false);
   const [cadastrando, setCadastrando] = useState(false);
   const [editando, setEditando] = useState<Alarme | null>(null);
 
@@ -144,19 +150,32 @@ export function TelaAlarmes({
   }
 
   // Android 14+ deixa o usuário revogar "Alarmes e lembretes". Sem a permissão
-  // o sistema cai para bestEffort e o toque atrasa sob Doze — o app continua
-  // mostrando o alarme como agendado, então o usuário precisa ser avisado.
+  // o sistema entrega o trigger como inexato (`bestEffort`) e o toque atrasa sob
+  // Doze — e a API **não** falha, só degrada. Daí o estado ser lido e exibido
+  // com ação, em vez de assumir que `delivery: 'alarmClock'` basta.
   useEffect(() => {
     let ativo = true;
-    alarmeExatoPermitido()
-      .then((permitido) => {
-        if (ativo) setSemAlarmeExato(!permitido);
+    estadoAlarmeExato()
+      .then((estado) => {
+        if (ativo) setAlarmeExato(estado);
       })
       .catch(() => {});
     return () => {
       ativo = false;
     };
   }, []);
+
+  async function permitirAlarmeExato() {
+    setPedindoExato(true);
+    try {
+      setAlarmeExato(await solicitarAlarmeExato());
+      // A permissão mudou o tipo de entrega: reagenda para que os triggers
+      // existentes passem a usar `alarmClock` (ou deixem de prometer).
+      await carregar();
+    } finally {
+      setPedindoExato(false);
+    }
+  }
 
   return (
     <View style={[styles.tela, { backgroundColor: tema.fundo }]}>
@@ -167,10 +186,40 @@ export function TelaAlarmes({
         aoSair={aoSair}
       />
 
-      {semAlarmeExato ? (
-        <Text style={[styles.aviso, { color: tema.textoSecundario }]}>
-          Alarme exato desativado no sistema — os toques podem atrasar alguns minutos.
-        </Text>
+      {alarmeExato === 'negado' || alarmeExato === 'desconhecido' ? (
+        <View
+          style={[
+            styles.avisoCaixa,
+            { backgroundColor: tema.superficieSecundaria, borderColor: tema.bordaControle },
+          ]}
+        >
+          <Ionicons name="alarm-outline" size={18} color={tema.perigoTexto} />
+          <Text style={[styles.avisoTexto, { color: tema.texto }]}>
+            {alarmeExato === 'negado'
+              ? 'Alarme exato desativado no sistema — os toques podem atrasar alguns minutos.'
+              : 'Este aparelho não informa se o alarme exato está liberado — os toques podem atrasar.'}
+          </Text>
+          {alarmeExato === 'negado' ? (
+            <Pressable
+              onPress={permitirAlarmeExato}
+              disabled={pedindoExato}
+              accessibilityRole="button"
+              accessibilityLabel="Permitir alarmes exatos"
+              accessibilityState={{ disabled: pedindoExato, busy: pedindoExato }}
+              style={({ pressed }) => [
+                styles.avisoAcao,
+                {
+                  backgroundColor: tema.acento,
+                  opacity: pressed || pedindoExato ? 0.75 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.avisoAcaoTexto, { color: tema.acentoTexto }]}>
+                {pedindoExato ? 'Abrindo…' : 'Permitir'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
 
       {erro ? (
@@ -340,11 +389,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingBottom: 10,
   },
-  aviso: {
-    fontSize: 12,
-    paddingHorizontal: 20,
-    paddingBottom: 10,
+  avisoCaixa: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 20,
+    marginBottom: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderRadius: 12,
   },
+  avisoTexto: { flex: 1, fontSize: 12, lineHeight: 17 },
+  avisoAcao: {
+    // 48 na geometria: `hitSlop` não passa do View pai no RN.
+    minHeight: 48,
+    minWidth: 48,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avisoAcaoTexto: { fontSize: 14, fontWeight: '600' },
   lista: { paddingBottom: 32 },
   listaVazia: { flexGrow: 1, justifyContent: 'center' },
   linha: {

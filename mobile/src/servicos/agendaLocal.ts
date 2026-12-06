@@ -33,6 +33,14 @@ const TIPO_SONECA = 'soneca';
  */
 const LIMITE_NOTIFICACOES = 56;
 
+/**
+ * Prazo máximo de espera pelo retorno da tela de "Alarmes e lembretes".
+ * O SDK 58 documenta que, se o usuário **revogar** a permissão ali, o Android
+ * reinicia o app e a Promise não resolve; sem teto o banner ficaria "pedindo"
+ * para sempre.
+ */
+const PRAZO_PEDIDO_EXATO_MS = 20000;
+
 // 1 = Domingo ... 7 = Sábado (padrão expo-notifications)
 const WEEKDAY_MAP: Record<DiaSemana, number> = {
   dom: 1,
@@ -56,6 +64,9 @@ if (Platform.OS !== 'web') {
 }
 
 type RegistroPorAlarme = Record<string, string[]>;
+
+/** Como o Android entrega o trigger (`NotificationDelivery` do SDK 58). */
+export type Entrega = 'alarmClock' | 'bestEffort';
 
 interface Registro {
   alarmes: RegistroPorAlarme;
@@ -156,6 +167,33 @@ async function prepararPermissoesECanal(): Promise<boolean> {
 }
 
 /**
+ * Estado da permissão de alarme exato ("Alarmes e lembretes") no Android.
+ *
+ * `expo-notifications@58` só chama `AlarmManager.setAlarmClock()` quando
+ * `canScheduleExactAlarms()` é true. Sem a permissão o trigger com
+ * `delivery: 'alarmClock'` é **aceito** e entregue como inexato — no Android 12+
+ * isso significa atraso de minutos sob Doze, sem nenhum erro na API. Ou seja: a
+ * API não "falha", ela degrada em silêncio, e é o app que tem de perceber.
+ *
+ * `desconhecido` cobre o caso do módulo nativo não existir no build (Expo Go,
+ * build antigo): aí não se sabe nem se a permissão foi negada, e mandar o
+ * usuário para as configurações seria teatro.
+ */
+export type EstadoAlarmeExato = 'concedido' | 'negado' | 'desconhecido';
+
+export async function estadoAlarmeExato(): Promise<EstadoAlarmeExato> {
+  if (Platform.OS !== 'android') {
+    return 'concedido';
+  }
+  try {
+    const { status } = await Notifications.getExactAlarmPermissionsAsync();
+    return status === 'granted' ? 'concedido' : 'negado';
+  } catch {
+    return 'desconhecido';
+  }
+}
+
+/**
  * Confere se o Android permite alarme exato. Sem `SCHEDULE_EXACT_ALARM` /
  * `USE_EXACT_ALARM` o sistema cai para `bestEffort` e o toque atrasa sob Doze —
  * para um despertador isso é desvio de minutos. A permissão é declarada em
@@ -163,15 +201,37 @@ async function prepararPermissoesECanal(): Promise<boolean> {
  * de execução (o usuário pode revogá-la no Android 14+).
  */
 export async function alarmeExatoPermitido(): Promise<boolean> {
+  return (await estadoAlarmeExato()) === 'concedido';
+}
+
+/**
+ * Pede a permissão de alarme exato ("Alarmes e lembretes"), abrindo a tela de
+ * configurações do sistema, e devolve o estado resultante.
+ *
+ * Só deve ser chamado a partir de uma ação explícita do usuário — é um intent
+ * de Settings, não um prompt.
+ *
+ * Duas armadilhas documentadas no SDK 58:
+ * 1. declarar `SCHEDULE_EXACT_ALARM` é pré-requisito; sem a declaração a
+ *    chamada **rejeita**;
+ * 2. se o usuário revogar a permissão na tela, o Android reinicia o app e a
+ *    Promise **nunca resolve**. Daí a corrida com prazo: a UI não pode ficar
+ *    esperando para sempre.
+ */
+export async function solicitarAlarmeExato(): Promise<EstadoAlarmeExato> {
   if (Platform.OS !== 'android') {
-    return true;
+    return 'concedido';
   }
   try {
-    const { status } = await Notifications.getExactAlarmPermissionsAsync();
-    return status === 'granted';
+    const pedido = Notifications.requestExactAlarmPermissionsAsync().catch(() => null);
+    await Promise.race([
+      pedido,
+      new Promise((resolver) => setTimeout(resolver, PRAZO_PEDIDO_EXATO_MS)),
+    ]);
   } catch {
-    return false;
+    // Sem a declaração no manifesto a chamada rejeita; o estado abaixo conta.
   }
+  return estadoAlarmeExato();
 }
 
 /**
@@ -207,6 +267,18 @@ function conteudoDoAlarme(alarme: Alarme): Notifications.NotificationContentInpu
     // `alarmeId`) era cancelada no remonte da lista e o alarme nunca tocava.
     data: { alarmeId: alarme.id, tipo: TIPO_ALARME },
   };
+}
+
+/**
+ * Entrega a usar no trigger.
+ *
+ * Não é `'alarmClock'` cego: sem a permissão exata o SDK aceita o valor e
+ * **cai para `bestEffort` sem avisar**. Pedir `bestEffort` quando já se sabe que
+ * a permissão falta deixa o estado honesto e rastreável (a tela avisa com base
+ * nisso), em vez de prometer um alarme exato que o sistema não vai entregar.
+ */
+async function entregaDeAlarme(): Promise<Entrega> {
+  return (await estadoAlarmeExato()) === 'concedido' ? 'alarmClock' : 'bestEffort';
 }
 
 /** Triggers deste app que o sistema ainda tem pendentes, com o tipo. */
@@ -251,6 +323,7 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
     return;
   }
 
+  const entrega = await entregaDeAlarme();
   const registroAnterior = await lerRegistro();
 
   // Anfra de triggers de alarme: registro local + o que o sistema reporta.
@@ -298,7 +371,7 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
           date: proximaDataUnica(alarme.horario),
           channelId: CANAL_ID,
-          delivery: 'alarmClock',
+          delivery: entrega,
         },
       });
       ids.push(id);
@@ -318,7 +391,7 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
             hour,
             minute,
             channelId: CANAL_ID,
-            delivery: 'alarmClock',
+            delivery: entrega,
           },
         });
         ids.push(id);
@@ -380,6 +453,7 @@ export async function reagendarAlarmeUnico(alarme: Alarme): Promise<void> {
     return;
   }
 
+  const entrega = await entregaDeAlarme();
   const registro = await lerRegistro();
   await cancelarIds(registro.alarmes[alarme.id] ?? []);
 
@@ -389,7 +463,7 @@ export async function reagendarAlarmeUnico(alarme: Alarme): Promise<void> {
       type: Notifications.SchedulableTriggerInputTypes.DATE,
       date: proximaDataUnica(alarme.horario),
       channelId: CANAL_ID,
-      delivery: 'alarmClock',
+      delivery: entrega,
     },
   });
 
@@ -417,6 +491,7 @@ export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promi
     return false;
   }
 
+  const entrega = await entregaDeAlarme();
   const quando = new Date(Date.now() + Math.max(1, minutos) * 60 * 1000);
 
   let id: string | null = null;
@@ -436,7 +511,7 @@ export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promi
           type: Notifications.SchedulableTriggerInputTypes.DATE,
           date: quando,
           channelId: CANAL_ID,
-          delivery: 'alarmClock',
+          delivery: entrega,
         },
       });
     } catch {

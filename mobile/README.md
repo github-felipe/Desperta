@@ -80,6 +80,29 @@ Se algum dia uma delas passar a ser necessária, remova-a de `blockedPermissions
 em `app.json` **e** da lista `proibidas` em `scripts/verifica-manifest.cjs`,
 documentando o motivo.
 
+### Agenda exata: declarada **e** checada
+
+`SCHEDULE_EXACT_ALARM` no manifesto não é garantia de entrega exata. O
+`expo-notifications@58` só chama `AlarmManager.setAlarmClock()` quando
+`canScheduleExactAlarms()` é true; sem a permissão o trigger com
+`delivery: 'alarmClock'` é **aceito** e entregue como inexato — sem erro, sem
+log. No Android 14+ a permissão é negada por padrão em instalação nova, e o
+usuário pode revogá-la em "Alarmes e lembretes".
+
+Comportamento do app, em `services/agendaLocal.ts`:
+
+| Estado | `delivery` pedido | UI |
+| :--- | :--- | :--- |
+| `concedido` | `alarmClock` (fura Doze/OEM) | nada |
+| `negado` | `bestEffort` | banner + botão **Permitir** → `requestExactAlarmPermissionsAsync()` e re-sync |
+| `desconhecido` (módulo nativo ausente) | `bestEffort` | banner informativo, sem ação (não manda a uma tela que pode não existir) |
+
+A degradação é **visível**, nunca silenciosa: o sync devolve `entrega` e a tela
+mostra o banner. O pedido só acontece por ação do usuário — é um intent de
+Settings, não um prompt. Duas armadilhas do SDK cobertas: sem a declaração no
+manifesto a chamada rejeita; e se o usuário **revogar** na tela, o Android
+reinicia o app e a Promise nunca resolve, então a espera tem prazo (20 s).
+
 ## Verificação
 
 ```bash

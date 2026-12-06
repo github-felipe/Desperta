@@ -210,6 +210,45 @@ function reset() {
   const canceladas = await agenda.cancelarSonecasDoAlarme('alm_1');
   checar('soneca: cancelarSonecasDoAlarme remove a pendente', canceladas === 1 && ![...AGENDADAS.values()].some((v) => v.content.title.startsWith('Soneca')), `canceladas=${canceladas}`);
 
+  // ===== R3. Permissão de alarme exato é checada, pedida e degradada com aviso =====
+  // O SDK 58 aceita `delivery: 'alarmClock'` sem permissão e entrega inexato.
+  // Simulamos Android com a permissão NEGADA: o app não pode mais prometer
+  // alarmClock — tem de pedir bestEffort e reportar o estado para a tela.
+  platform.OS = 'android';
+  exactAlarm = 'denied';
+  pedidosExatos = 0;
+  reset();
+  const estadoNegado = await agenda.estadoAlarmeExato();
+  checar('R3: estado com permissão negada = negado', estadoNegado === 'negado', `estado=${estadoNegado}`);
+  await agenda.sincronizarAgendaLocal([alarme()]);
+  const entregasNegado = [...AGENDADAS.values()].map((v) => v.trigger.delivery);
+  checar('R3: sem permissão, triggers NÃO prometem alarmClock', entregasNegado.every((d) => d === 'bestEffort'), `delivery=${entregasNegado[0]}`);
+
+  // Pedido explícito: abre as configurações, e o estado reflete a concessão.
+  const estadoPedido = await agenda.solicitarAlarmeExato();
+  checar('R3: solicitarAlarmeExato chama requestExactAlarmPermissionsAsync', pedidosExatos === 1, `pedidos=${pedidosExatos}`);
+  checar('R3: pedido concedido muda o estado', estadoPedido === 'concedido', `estado=${estadoPedido}`);
+  reset();
+  await agenda.sincronizarAgendaLocal([alarme()]);
+  const entregasConcedido = [...AGENDADAS.values()].map((v) => v.trigger.delivery);
+  checar('R3: com permissão, triggers usam alarmClock', entregasConcedido.every((d) => d === 'alarmClock'), `delivery=${entregasConcedido[0]}`);
+  // Soneca idem: é a que mais depende do Doze.
+  reset();
+  exactAlarm = 'denied';
+  await agenda.agendarSonecaLocal(alarme(), 5);
+  checar('R3: soneca sem permissão também degrada (bestEffort)',
+    [...AGENDADAS.values()][0].trigger.delivery === 'bestEffort');
+  // Módulo nativo ausente -> 'desconhecido', não 'negado' (não mandar o usuário
+  // a uma tela de configurações que talvez não exista).
+  const exportado = require.cache['@mock:expo-notifications'].exports;
+  const getOriginal = exportado.getExactAlarmPermissionsAsync;
+  exportado.getExactAlarmPermissionsAsync = async () => { throw new Error('módulo ausente'); };
+  const estadoDesconhecido = await agenda.estadoAlarmeExato();
+  checar('R3: módulo ausente = desconhecido', estadoDesconhecido === 'desconhecido', `estado=${estadoDesconhecido}`);
+  exportado.getExactAlarmPermissionsAsync = getOriginal;
+  platform.OS = 'ios';
+  exactAlarm = 'granted';
+
   // ===== 6. Teto de notificações (iOS descarta acima de 64) =====
   reset();
   const muitos = [];
