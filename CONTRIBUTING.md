@@ -55,6 +55,18 @@ npx expo-doctor       # dependências e configuração do Expo
 (ex.: peer dependency ausente, versão fora do esperado pelo SDK). Trate os
 avisos antes de pedir revisão.
 
+O passo do `verificar` que prova os sons em `res/raw` roda `expo prebuild`
+(compilação nativa) e por isso vive numa bateria separada: `npm run verificar`
+nunca toca nativo, e `npm run verificar:prebuild` roda só esse passo.
+
+```bash
+npm run verificar            # seguro em máquina pequena
+npm run verificar:prebuild   # na máquina de build
+```
+
+Sem a segunda, o passo é pulado e o rodapé reporta `VERDE PARCIAL — N
+pulado(s)`, nunca `TUDO VERDE` — pulo visível, não verde por omissão.
+
 `npm run verificar` é o que cobre as armadilhas que o type checker não vê neste
 projeto: geração de questões de matemática sem identidade/questão impossível,
 limite de sonecas persistido, sincronização que não apaga soneca pendente, teto

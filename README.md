@@ -223,6 +223,24 @@ npx expo-doctor   # diagnostica dependências e configuração
 `npm run verificar` é a suíte que substitui o teste em aparelho no que dá para
 testar sem device: compila o TypeScript e roda contra o código real
 
+O passo que prova os sons em `res/raw` roda `expo prebuild` — compilação nativa
+de ≥1 GB de RSS, que derruba máquinas pequenas. Por isso a bateria é **dividida
+em duas**: `npm run verificar` prova tudo que não materializa `android/`, e
+`npm run verificar:prebuild` prova só esse passo.
+
+```bash
+npm run verificar            # seguro nesta máquina: nada de nativo
+npm run verificar:prebuild   # num PC com memória: roda o prebuild de verdade
+```
+
+Sem a segunda, o passo aparece como `PULADO …` e entra numa contagem separada
+das falhas; o rodapé diz `VERDE PARCIAL — 1 pulado(s), 0 falha(s)` em vez de
+`TUDO VERDE`. Todo o resto da suíte roda igual.
+
+O passo 4b é o **único** da suíte que materializa `android/` (num diretório
+temporário, para conferir `res/raw`); nenhum outro compila nada nativo. É por
+isso que `npm run verificar` é seguro em máquina pequena e o outro não.
+
 - **Gerador de desafios:** 27 combinações × 60 mil questões, cada tipo
   reavaliado por um parser independente. Pega identidade sem solução, resposta
   que não satisfaz a equação impressa e questão impossível.
