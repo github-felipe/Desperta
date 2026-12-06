@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -20,8 +19,8 @@ import {
 import { Botao } from '../componentes/Botao';
 import { gerarQuestao, Questao } from '../desafios/gerador';
 import { agendarSonecaLocal, cancelarSonecasDoAlarme, limparNotificacaoDoAlarme } from '../servicos/agendaLocal';
+import { iniciarSomDoAlarme, pararSomDoAlarme } from '../servicos/alarmeSonoro';
 import { lerSonecasUsadas, limparSonecas, registrarSonecaUsada } from '../servicos/armazenamento';
-import { resolverFonteAudio } from '../servicos/sons';
 import { ALVO, FATOR_REFLOW, raio, TETO_DISPLAY, tipografia, useTema } from '../tema';
 import { Alarme, DesafioConfig } from '../tipos';
 import { inverterSinal, normalizarEntradaNumerica, paraNumero } from '../utils/numero';
@@ -67,8 +66,6 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
   const [sonecasCarregadas, setSonecasCarregadas] = useState(false);
   const entradaResposta = useRef<TextInputInstance | null>(null);
 
-  const player = useAudioPlayer(resolverFonteAudio(alarme.audio));
-
   // Sonecas já usadas hoje vêm do armazenamento local (ver armazenamento.ts).
   useEffect(() => {
     let ativo = true;
@@ -82,46 +79,39 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
     };
   }, [alarme.id, alarme.limite_sonecas]);
 
+  /**
+   * A tela NÃO é dona do som — ela garante que ele esteja tocando.
+   *
+   * O som nasce no disparo (`App.tsx` → `alarmeSonoro.iniciarSomDoAlarme`), que
+   * é o único caminho que roda sem o usuário tocar em nada. Aqui só fechamos a
+   * corrida: no modo "Testar" não houve disparo, e no alarme real o toque pode
+   * chegar antes de a Promise de resolução terminar. `iniciarSomDoAlarme` é
+   * idempotente, então chamar de novo não reinicia o áudio nem cria um segundo
+   * player sobre o primeiro.
+   *
+   * O `pararSomDoAlarme` no desmonte é o que impede o caso pior: o usuário
+   * desliga o alarme, a tela desmonta e o som do disparo continua tocando
+   * porque quem o criou foi outro módulo.
+   */
   useEffect(() => {
-    let montado = true;
-
-    async function iniciarAudio() {
-      try {
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          shouldPlayInBackground: true,
-          interruptionMode: 'doNotMix',
-          allowsRecording: false,
-          shouldRouteThroughEarpiece: false,
-        });
-      } catch {
-        // Segue mesmo se a plataforma web não suportar modo de áudio nativo.
-      }
-      if (!montado) return;
-      player.loop = true;
-      player.volume = 1.0;
-      player.play();
-    }
-
-    iniciarAudio();
+    iniciarSomDoAlarme(alarme.audio).catch(() => {});
     return () => {
-      montado = false;
-      player.pause();
+      pararSomDoAlarme();
     };
-  }, [player]);
+  }, [alarme.audio]);
 
   const encerrar = useCallback(() => {
-    player.pause();
+    pararSomDoAlarme();
     if (Platform.OS !== 'web') {
       // A notificação é sticky (autoDismiss:false): sem isso o alarme segue na
       // central mesmo depois de resolvido.
       limparNotificacaoDoAlarme(alarme.id).catch(() => {});
     }
     aoConcluir();
-  }, [alarme.id, aoConcluir, player]);
+  }, [alarme.id, aoConcluir]);
 
   function pararSomEFinalizar() {
-    player.pause();
+    pararSomDoAlarme();
     // Desligar encerra o CICLO do alarme: a soneca pendente de um toque
     // anterior acordaria o usuário depois de ele já ter resolvido os desafios,
     // e o contador do dia volta ao cheio no próximo disparo real.
@@ -215,9 +205,14 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
 
   async function acionarSoneca() {
     if (sonecasRestantes <= 0) return;
-    player.pause();
+    pararSomDoAlarme();
     const agendada = await agendarSonecaLocal(alarme, alarme.soneca_minutos);
     if (!agendada) {
+      // A soneca falhou: o alarme continua ligado e o usuário continua de
+      // frente com a tela do desafio. Deixar o som parado aqui é o mesmo
+      // defeito que este card existe para matar — um alarme que emudece. Volta
+      // a tocar; o erro na tela continua explicando o que fazer.
+      iniciarSomDoAlarme(alarme.audio).catch(() => {});
       mostrarErro('Não foi possível agendar a soneca. Resolva os desafios para desligar.');
       return;
     }

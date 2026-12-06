@@ -34,7 +34,16 @@
     "plugins": [
       "expo-secure-store",
       "@react-native-community/datetimepicker",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "sounds": [
+            "./assets/sons/padrao.wav",
+            "./assets/sons/bipe.wav",
+            "./assets/sons/suave.wav"
+          ]
+        }
+      ],
       [
         "expo-audio",
         {
