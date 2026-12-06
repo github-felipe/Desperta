@@ -29,7 +29,8 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "doctor": "expo-doctor",
-    "verificar": "node scripts/verificar.cjs"
+    "verificar": "node scripts/verificar.cjs",
+    "verificar:prebuild": "node scripts/verifica-som-em-raw.cjs --prebuild"
   },
   "private": true
 }

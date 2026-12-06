@@ -182,6 +182,10 @@ npm run verificar   # gerador + agenda/sonecas + contraste + permissões Android
 npx expo-doctor     # dependências e configuração do Expo
 ```
 
+`npm run verificar` **não compila nada nativo** — o único passo que materializa
+`android/` (4b, prova dos sons em `res/raw`) mora em `npm run verificar:prebuild`,
+porque `expo prebuild` derruba máquina de 7 GB com OOM-kill.
+
 `npm run verificar` compila o TypeScript e exercita o código real com
 `expo-notifications` e `AsyncStorage` simulados. Ele cobre o que dá para provar
 sem aparelho: gerador de desafios sem questões impossíveis, limite de sonecas
@@ -196,19 +200,20 @@ exigidas tem **controle negativo próprio**
 real e exige que o verificador falhe — sem isso, uma lista que perdeu uma
 permissão continuaria verde para sempre.
 
-**O passo 4b (`Som do alarme publicado em res/raw`) é opt-in.** Ele roda
-`expo prebuild` de verdade (compilação nativa, ≥1 GB de RSS) e por isso só
-executa com a variável explícita:
+**O passo 4b (`Som do alarme publicado em res/raw`) é opt-in e mora numa bateria
+separada.** Ele roda `expo prebuild` de verdade (compilação nativa, ≥1 GB de
+RSS), então dividimos a bateria em duas:
 
 ```bash
-VERIFICAR_PREBUILD=1 npm run verificar   # num PC com memória
+npm run verificar            # tudo que NÃO materializa android/
+npm run verificar:prebuild   # só o passo 4b, num PC com memória
 ```
 
-Sem a variável o passo aparece como `PULADO …` no relatório e entra na contagem
+Sem a segunda, o passo aparece como `PULADO …` no relatório e entra na contagem
 de pulados, separada das falhas — o rodapé diz `VERDE PARCIAL — 1 pulado(s)` em
-vez de `TUDO VERDE`. Um pulo nunca é confundido com verde. Rodar direto também
-funciona: `VERIFICAR_PREBUILD=1 node scripts/verifica-som-em-raw.cjs` (sem a
-variável esse script sai com exit 2 e imprime `PULADO`).
+vez de `TUDO VERDE`. Um pulo nunca é confundido com verde. O script isolado
+também aceita `VERIFICAR_PREBUILD=1 node scripts/verificar.cjs` (suíte inteira +
+4b) e, sem confirmação nenhuma, sai com exit 2 e imprime `PULADO`.
 
 O que **não** é coberto e exige device: áudio em modo silencioso/segundo plano,
 notificação com o app morto, Doze real e `alarmClock` de ponta a ponta. E o

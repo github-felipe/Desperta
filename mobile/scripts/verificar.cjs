@@ -212,18 +212,31 @@ ok = rodar('Contraste do tema', 'node', ['scripts/verifica-contraste.mjs']) && o
 //     res/raw, então um app.json sem o array `sounds` deixa o "som do alarme"
 //     correto no código e mudo no aparelho. Prova por prebuild real.
 //
-//     OPT-IN: `expo prebuild` é compilação nativa (≥1 GB de RSS) e já causou
-//     OOM-kill duplo na máquina de 7 GB. Sem VERIFICAR_PREBUILD=1 o passo NÃO
-//     roda e entra na contagem de pulados — o relatório diz que foi pulado.
-const prebuildLigado = process.env.VERIFICAR_PREBUILD === '1';
+//     OPT-IN, e a razão é a máquina: `expo prebuild` é compilação nativa
+//     (≥1 GB de RSS) e já causou OOM-kill duplo na máquina de 7 GB — derrubou o
+//     Hermes e o daemon Java. Duas baterias em vez de uma:
+//
+//       npm run verificar            → tudo que NÃO materializa `android/`
+//       npm run verificar:prebuild   → este passo, e só ele
+//
+//     Quem chama direto (`node scripts/verificar.cjs`) sem a variável recebe o
+//     pulo EXPLÍCITO na saída e na contagem de pulados — nunca um verde mudo.
+const prebuildLigado =
+  process.env.VERIFICAR_PREBUILD === '1' || process.argv.includes('--prebuild');
 process.stdout.write('\n=== Som do alarme publicado em res/raw ===\n');
 if (prebuildLigado) {
-  ok = rodar('Som do alarme publicado em res/raw', 'node', ['scripts/verifica-som-em-raw.cjs']) && ok;
+  // `--prebuild` vai no FILHO também: sem ele o script isolado acha que não foi
+  // autorizado, pula a checagem 4 e sai com 2 — o portão contaria o passo como
+  // verde sem ter rodado prebuild nenhum.
+  ok = rodar('Som do alarme publicado em res/raw', 'node', [
+    'scripts/verifica-som-em-raw.cjs',
+    '--prebuild',
+  ]) && ok;
 } else {
   console.log(
-    'PULADO (prebuild desligado nesta máquina — rode com VERIFICAR_PREBUILD=1 num PC com memória)',
+    'PULADO (prebuild desligado — rode `npm run verificar:prebuild` num PC com memória)',
   );
-  pulados.push('Som do alarme publicado em res/raw (VERIFICAR_PREBUILD=1)');
+  pulados.push('Som do alarme publicado em res/raw (npm run verificar:prebuild)');
 }
 
 // 5. Permissões Android: confere o que o app.json realmente injeta.

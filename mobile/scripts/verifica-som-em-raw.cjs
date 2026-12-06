@@ -13,18 +13,21 @@
 // máquina de 7 GB. Por isso a checagem 4 é OPT-IN e este script se recusa a
 // rodá-la sem confirmação explícita:
 //
-//   VERIFICAR_PREBUILD=1 node scripts/verifica-som-em-raw.cjs   # PC com memória
-//   node scripts/verificar.cjs                                  # portão: pula a 4 e diz que pulou
+//   npm run verificar:prebuild          # PC com memória → roda só este passo
+//   VERIFICAR_PREBUILD=1 node scripts/verificar.cjs   # suíte inteira + 4b
 //
-// Sem a variável o script imprime `PULADO …` e sai com **2** (não 0): um pulo
-// nunca pode ser confundido com um verde.
+// Sem a confirmação o script imprime `PULADO …` e sai com **2** (não 0): um
+// pulo nunca pode ser confundido com um verde. Duas formas de ligar porque
+// `--prebuild` funciona em qualquer shell (o npm script não depende de
+// `VAR=1 cmd`, que o cmd.exe não entende) e a env var liga a suíte inteira.
 //
-// Uso: VERIFICAR_PREBUILD=1 node scripts/verifica-som-em-raw.cjs
+// Uso: node scripts/verifica-som-em-raw.cjs --prebuild
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const prebuildLigado = process.env.VERIFICAR_PREBUILD === '1';
+const prebuildLigado =
+  process.env.VERIFICAR_PREBUILD === '1' || process.argv.includes('--prebuild');
 
 const raiz = path.resolve(__dirname, '..');
 const app = JSON.parse(fs.readFileSync(path.join(raiz, 'app.json'), 'utf8'));
@@ -88,7 +91,7 @@ for (const rel of sonsDeclarados) {
 let prebuildPulado = false;
 if (!prebuildLigado) {
   console.log(
-    'PULADO (prebuild desligado nesta máquina — rode com VERIFICAR_PREBUILD=1 num PC com memória)',
+    'PULADO (prebuild desligado — rode `npm run verificar:prebuild` num PC com memória)',
   );
   prebuildPulado = true;
 } else {
@@ -156,9 +159,15 @@ if (!prebuildLigado) {
 }
 
 console.log(`\n>>> ${falhas} falha(s)`);
+// Falha vence pulo. Sem esta ordem, um defeito nas checagens 1–3 (que rodam
+// sempre) sairia com exit 2 e o chamador leria "etapa pulada" em vez de
+// "verificação vermelha" — o mesmo verde-por-omissão, agora invertido.
+if (falhas > 0) {
+  process.exit(1);
+}
 if (prebuildPulado) {
   console.log('>>> 1 etapa PULADA (prebuild) — não é verde: rode com VERIFICAR_PREBUILD=1 num PC com memória');
   // Exit 2 (não 0): o pulo precisa ser distinguível de sucesso por quem chama.
   process.exit(2);
 }
-process.exit(falhas === 0 ? 0 : 1);
+process.exit(0);
