@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { Botao } from '../componentes/Botao';
 import { gerarQuestao, Questao } from '../desafios/gerador';
-import { agendarSonecaLocal } from '../servicos/agendaLocal';
+import { agendarSonecaLocal, cancelarSonecasDoAlarme } from '../servicos/agendaLocal';
 import { lerSonecasUsadas, registrarSonecaUsada } from '../servicos/armazenamento';
 import { resolverFonteAudio } from '../servicos/sons';
 import { useTema } from '../tema';
@@ -101,6 +101,9 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
 
   function pararSomEFinalizar() {
     player.pause();
+    // Desligar encerra o ciclo do alarme: uma soneca pendente de um toque
+    // anterior acordaria o usuário depois de ele já ter resolvido os desafios.
+    cancelarSonecasDoAlarme(alarme.id).catch(() => {});
     setConcluido(true);
   }
 
@@ -143,7 +146,13 @@ export function TelaDesafioAlarme({ alarme, aoConcluir }: TelaDesafioAlarmeProps
   async function acionarSoneca() {
     if (sonecasRestantes <= 0) return;
     player.pause();
-    await agendarSonecaLocal(alarme, alarme.soneca_minutos);
+    const agendada = await agendarSonecaLocal(alarme, alarme.soneca_minutos);
+    if (!agendada) {
+      // Sem trigger não há soneca: descontar do limite aqui gastaria uma das
+      // sonecas do dia sem nada tocar. Melhor avisar e deixar o usuário na tela.
+      setMensagemErro('Não foi possível agendar a soneca. Verifique as notificações do aparelho.');
+      return;
+    }
     // Persistido: a tela desmonta logo depois e o contador precisa sobreviver,
     // senão cada reabertura devolve o limite cheio (sonecas infinitas).
     await registrarSonecaUsada(alarme.id);

@@ -8,11 +8,19 @@ const CANAL_ID = 'desperta-alarmes';
 
 /**
  * Chave do registro local de notificações agendadas.
- * `{ [alarmeId]: string[] }` — cada alarme guarda os ids dos próprios triggers.
- * É o que permite cancelar e reagendar SELEÇÃO em vez de `cancelAll`, que
- * apagava sonecas pendentes e alarmes ainda válidos.
+ *
+ * `{ alarmes: { [alarmeId]: string[] }, sonecas: { [alarmeId]: string[] } }`
+ *
+ * As duas gavetas são o que impede a sincronização da agenda de apagar a
+ * soneca que o usuário acabou de pedir: o sync só mexe em `alarmes`. Sonecas
+ * têm ciclo de vida próprio — nascem no toque em "Soneca" e são dispensadas ao
+ * tocar, ao sonegar de novo, ao desligar o alarme ou no logout.
  */
 const CHAVE_AGENDADOS = 'desperta_notificacoes_agendadas';
+
+/** Discriminador em `content.data`: separa trigger de despertador de soneca. */
+const TIPO_ALARME = 'alarme';
+const TIPO_SONECA = 'soneca';
 
 /**
  * Teto de notificações pendentes.
@@ -47,22 +55,66 @@ if (Platform.OS !== 'web') {
   });
 }
 
-type RegistroAgendados = Record<string, string[]>;
+type RegistroPorAlarme = Record<string, string[]>;
 
-async function lerRegistro(): Promise<RegistroAgendados> {
+interface Registro {
+  alarmes: RegistroPorAlarme;
+  sonecas: RegistroPorAlarme;
+}
+
+function registroVazio(): Registro {
+  return { alarmes: {}, sonecas: {} };
+}
+
+/**
+ * Lê o registro aceitando o formato antigo (`{ [alarmeId]: string[] }`, sem
+ * gavetas). Ali tudo é tratado como trigger de alarme: uma soneca pendente do
+ * formato antigo é cancelada no primeiro sync, mas é recriada pelo próximo
+ * toque em "Soneca" — migrar assim é seguro e não deixa lixo.
+ */
+function normalizarRegistro(bruto: unknown): Registro {
+  const registro = registroVazio();
+  if (!bruto || typeof bruto !== 'object' || Array.isArray(bruto)) {
+    return registro;
+  }
+  const objeto = bruto as Record<string, unknown>;
+
+  const comoMapa = (valor: unknown): RegistroPorAlarme => {
+    const mapa: RegistroPorAlarme = {};
+    if (!valor || typeof valor !== 'object' || Array.isArray(valor)) {
+      return mapa;
+    }
+    for (const [chave, ids] of Object.entries(valor as Record<string, unknown>)) {
+      if (Array.isArray(ids)) {
+        mapa[chave] = ids.filter((id): id is string => typeof id === 'string');
+      }
+    }
+    return mapa;
+  };
+
+  if (!('alarmes' in objeto) && !('sonecas' in objeto)) {
+    registro.alarmes = comoMapa(objeto);
+    return registro;
+  }
+
+  registro.alarmes = comoMapa(objeto.alarmes);
+  registro.sonecas = comoMapa(objeto.sonecas);
+  return registro;
+}
+
+async function lerRegistro(): Promise<Registro> {
   try {
     const bruto = await AsyncStorage.getItem(CHAVE_AGENDADOS);
     if (!bruto) {
-      return {};
+      return registroVazio();
     }
-    const dados = JSON.parse(bruto) as unknown;
-    return dados && typeof dados === 'object' ? (dados as RegistroAgendados) : {};
+    return normalizarRegistro(JSON.parse(bruto) as unknown);
   } catch {
-    return {};
+    return registroVazio();
   }
 }
 
-async function gravarRegistro(registro: RegistroAgendados): Promise<void> {
+async function gravarRegistro(registro: Registro): Promise<void> {
   await AsyncStorage.setItem(CHAVE_AGENDADOS, JSON.stringify(registro));
 }
 
@@ -150,16 +202,44 @@ function conteudoDoAlarme(alarme: Alarme): Notifications.NotificationContentInpu
     priority: Notifications.AndroidNotificationPriority.MAX,
     sticky: true,
     autoDismiss: false,
-    data: { alarmeId: alarme.id },
+    // `tipo` é o discriminador que permite ao sync cancelar só triggers de
+    // despertador: sem ele, a soneca recém-agendada (que carrega o mesmo
+    // `alarmeId`) era cancelada no remonte da lista e o alarme nunca tocava.
+    data: { alarmeId: alarme.id, tipo: TIPO_ALARME },
   };
+}
+
+/** Triggers deste app que o sistema ainda tem pendentes, com o tipo. */
+async function pendentesNoSistema(): Promise<Array<{ id: string; soneca: boolean }>> {
+  try {
+    const pendentes = await Notifications.getAllScheduledNotificationsAsync();
+    const lista: Array<{ id: string; soneca: boolean }> = [];
+    for (const pedido of pendentes) {
+      const dados = pedido.content.data as Record<string, unknown> | null | undefined;
+      if (!dados) {
+        continue;
+      }
+      if (dados.tipo === TIPO_SONECA) {
+        lista.push({ id: pedido.identifier, soneca: true });
+      } else if (typeof dados.alarmeId === 'string') {
+        lista.push({ id: pedido.identifier, soneca: false });
+      }
+    }
+    return lista;
+  } catch {
+    // Sem leitura da agenda do sistema: o registro local basta.
+    return [];
+  }
 }
 
 /**
  * Reagenda todas as notificações locais a partir dos alarmes ativos vindos da API.
  *
- * Diferente da versão anterior, NÃO chama `cancelAllScheduledNotificationsAsync`:
- * cancela apenas os ids que este app agendou, então uma soneca pendente
- * sobrevive a um recarregamento da lista.
+ * Diferente da versão anterior, NÃO chama `cancelAllScheduledNotificationsAsync`
+ * e NÃO cancela por `data.alarmeId` genericamente: só o que tem
+ * `data.tipo === 'alarme'` entra no conjunto de "antigos". A soneca, que carrega
+ * `alarmeId` mas tem `tipo: 'soneca'`, fica viva — antes ela era cancelada pelo
+ * sync que rodava logo após o toque em "Soneca" e o despertador nunca voltava.
  */
 export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
   if (Platform.OS === 'web') {
@@ -172,9 +252,17 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
   }
 
   const registroAnterior = await lerRegistro();
-  await cancelarIds(Object.values(registroAnterior).flat());
 
-  const registro: RegistroAgendados = {};
+  // Anfra de triggers de alarme: registro local + o que o sistema reporta.
+  // A varredura cobre registro perdido/regenerado; sonecas ficam de fora.
+  const idsAnteriores = new Set<string>(Object.values(registroAnterior.alarmes).flat());
+  for (const { id, soneca } of await pendentesNoSistema()) {
+    if (!soneca) {
+      idsAnteriores.add(id);
+    }
+  }
+
+  const registro: RegistroPorAlarme = {};
 
   // Ordena por quem dispara primeiro: se o orçamento estourar, o critério de
   // corte é "o que toca mais longe", não a ordem arbitrária da lista da API.
@@ -186,6 +274,7 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
 
   let usados = 0;
   let cortados = 0;
+  const novosIds = new Set<string>();
 
   for (const { alarme } of ativos) {
     const [hStr, mStr] = alarme.horario.split(':');
@@ -194,7 +283,9 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
     const content = conteudoDoAlarme(alarme);
     const ids: string[] = [];
 
-    const dias = alarme.dias_semana;
+    // Dias repetidos no payload da API criariam dois triggers idênticos e
+    // queimariam orçamento à toa.
+    const dias = Array.from(new Set(alarme.dias_semana));
 
     if (dias.length === 0) {
       if (usados >= LIMITE_NOTIFICACOES) {
@@ -211,6 +302,7 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
         },
       });
       ids.push(id);
+      novosIds.add(id);
       usados++;
     } else {
       for (const dia of dias) {
@@ -230,12 +322,29 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
           },
         });
         ids.push(id);
+        novosIds.add(id);
         usados++;
       }
     }
 
     if (ids.length > 0) {
       registro[alarme.id] = ids;
+    }
+  }
+
+  // Remove só o que ficou para trás, depois que o novo conjunto foi agendado.
+  await cancelarIds([...idsAnteriores].filter((id) => !novosIds.has(id)));
+
+  // Sonecas: sobrevivem intactas enquanto o alarme existir e estiver ativo.
+  // Soneca órfã (alarme excluído ou desligado) é descartada — senão um toque
+  // pendente de um alarme que não existe mais acordaria o usuário.
+  const sonecas: RegistroPorAlarme = { ...registroAnterior.sonecas };
+  const porId = new Map(alarmes.map((a) => [a.id, a]));
+  for (const [alarmeId, ids] of Object.entries(sonecas)) {
+    const dono = porId.get(alarmeId);
+    if (!dono || !dono.ativo || dono.excluido) {
+      await cancelarIds(ids);
+      delete sonecas[alarmeId];
     }
   }
 
@@ -249,7 +358,7 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
     );
   }
 
-  await gravarRegistro(registro);
+  await gravarRegistro({ alarmes: registro, sonecas });
 }
 
 /**
@@ -272,7 +381,7 @@ export async function reagendarAlarmeUnico(alarme: Alarme): Promise<void> {
   }
 
   const registro = await lerRegistro();
-  await cancelarIds(registro[alarme.id] ?? []);
+  await cancelarIds(registro.alarmes[alarme.id] ?? []);
 
   const id = await Notifications.scheduleNotificationAsync({
     content: conteudoDoAlarme(alarme),
@@ -284,7 +393,7 @@ export async function reagendarAlarmeUnico(alarme: Alarme): Promise<void> {
     },
   });
 
-  registro[alarme.id] = [id];
+  registro.alarmes[alarme.id] = [id];
   await gravarRegistro(registro);
 }
 
@@ -295,35 +404,79 @@ export async function reagendarAlarmeUnico(alarme: Alarme): Promise<void> {
  * motivos: `TimeIntervalTriggerInput` **não aceita** `delivery`, então a soneca
  * ficava sem `alarmClock` e sujeita a Doze/batch no Android; e o `DATE` aceita
  * a mesma entrega de alarme exato dos despertadores.
+ *
+ * Devolve `false` quando não foi possível agendar — a tela precisa avisar em
+ * vez de descontar uma soneca que nunca vai tocar.
  */
-export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promise<void> {
+export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promise<boolean> {
   if (Platform.OS === 'web') {
-    return;
+    return false;
   }
   const permitido = await prepararPermissoesECanal();
   if (!permitido) {
-    return;
+    return false;
   }
 
   const quando = new Date(Date.now() + Math.max(1, minutos) * 60 * 1000);
 
-  await Notifications.scheduleNotificationAsync({
-    content: {
-      title: `Soneca · ${alarme.rotulo}`,
-      body: 'Hora de acordar e resolver seus desafios',
-      sound: 'default',
-      priority: Notifications.AndroidNotificationPriority.MAX,
-      sticky: true,
-      autoDismiss: false,
-      data: { alarmeId: alarme.id },
-    },
-    trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DATE,
-      date: quando,
-      channelId: CANAL_ID,
-      delivery: 'alarmClock',
-    },
-  });
+  let id: string | null = null;
+  for (let tentativa = 0; tentativa < 2 && id === null; tentativa++) {
+    try {
+      id = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: `Soneca · ${alarme.rotulo}`,
+          body: 'Hora de acordar e resolver seus desafios',
+          sound: 'default',
+          priority: Notifications.AndroidNotificationPriority.MAX,
+          sticky: true,
+          autoDismiss: false,
+          data: { alarmeId: alarme.id, tipo: TIPO_SONECA },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: quando,
+          channelId: CANAL_ID,
+          delivery: 'alarmClock',
+        },
+      });
+    } catch {
+      id = null;
+    }
+  }
+
+  if (!id) {
+    return false;
+  }
+
+  const registro = await lerRegistro();
+  const anteriores = registro.sonecas[alarme.id] ?? [];
+  if (anteriores.length > 0) {
+    // "Sonecar de novo" dispensa o toque anterior: duas sonecas vivas do mesmo
+    // alarme tocariam em sequência e a segunda viraria alarme fantasma.
+    await cancelarIds(anteriores);
+  }
+  registro.sonecas[alarme.id] = [id];
+  await gravarRegistro(registro);
+  return true;
+}
+
+/**
+ * Cancela as sonecas pendentes de um alarme (usado ao desligar o alarme).
+ * Devolve quantas foram canceladas.
+ */
+export async function cancelarSonecasDoAlarme(alarmeId: string): Promise<number> {
+  if (Platform.OS === 'web') {
+    return 0;
+  }
+  const registro = await lerRegistro();
+  const ids = registro.sonecas[alarmeId];
+  if (!ids || ids.length === 0) {
+    return 0;
+  }
+  await cancelarIds(ids);
+  delete registro.sonecas[alarmeId];
+  await gravarRegistro(registro);
+  return ids.length;
 }
 
 /** Remove da central a notificação já entregue (sticky sobrevive ao desafio concluído). */
@@ -349,6 +502,9 @@ export async function cancelarTodaAgendaLocal(): Promise<void> {
     return;
   }
   const registro = await lerRegistro();
-  await cancelarIds(Object.values(registro).flat());
-  await gravarRegistro({});
+  await cancelarIds([
+    ...Object.values(registro.alarmes).flat(),
+    ...Object.values(registro.sonecas).flat(),
+  ]);
+  await gravarRegistro(registroVazio());
 }

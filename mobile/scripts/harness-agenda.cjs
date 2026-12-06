@@ -21,6 +21,10 @@ const armazem = new Map();
 const AGENDADAS = new Map(); // id -> {content, trigger}
 let seqId = 0;
 const log = [];
+let exactAlarm = 'granted';
+let pedidosExatos = 0;
+/** Quando > 0, o próximo agendamento falha (simula falha nativa transitória). */
+let falharAgendamento = 0;
 
 const AsyncStorage = {
   async getItem(k) { return armazem.has(k) ? armazem.get(k) : null; },
@@ -40,8 +44,17 @@ const Notifications = {
   async setNotificationChannelAsync() {},
   async getPermissionsAsync() { return { status: 'granted' }; },
   async requestPermissionsAsync() { return { status: 'granted' }; },
-  async getExactAlarmPermissionsAsync() { return { status: 'granted' }; },
+  async getExactAlarmPermissionsAsync() { return { status: exactAlarm }; },
+  async requestExactAlarmPermissionsAsync() {
+    pedidosExatos += 1;
+    exactAlarm = 'granted';
+    return { status: exactAlarm };
+  },
   async scheduleNotificationAsync({ content, trigger }) {
+    if (falharAgendamento > 0) {
+      falharAgendamento -= 1;
+      throw new Error('falha nativa simulada');
+    }
     const id = `notif_${++seqId}`;
     AGENDADAS.set(id, { content, trigger });
     log.push({ acao: 'agendar', id, tipo: trigger.type, data: trigger.date ?? null, weekday: trigger.weekday ?? null });
@@ -57,6 +70,11 @@ const Notifications = {
   },
   async getPresentedNotificationsAsync() { return []; },
   async dismissNotificationAsync() {},
+  async getAllScheduledNotificationsAsync() {
+    return [...AGENDADAS.entries()].map(([identifier, v]) => ({
+      identifier, content: v.content, trigger: v.trigger,
+    }));
+  },
 };
 
 const Module = require('module');
@@ -80,6 +98,9 @@ require.cache['@mock:secure-store'] = {
 require.cache['@mock:async-storage'] = { id: '@mock:async-storage', filename: '@mock:async-storage', loaded: true, exports: { default: AsyncStorage, __esModule: true } };
 require.cache['@mock:expo-notifications'] = { id: '@mock:expo-notifications', filename: '@mock:expo-notifications', loaded: true, exports: { ...Notifications, __esModule: true } };
 require.cache['@mock:react-native'] = { id: '@mock:react-native', filename: '@mock:react-native', loaded: true, exports: { Platform: { OS: 'ios' }, __esModule: true } };
+// O módulo mock é único e compartilhado: para simular Android basta trocar
+// `platform.OS` (o código real lê `Platform.OS` em tempo de chamada).
+const platform = require.cache['@mock:react-native'].exports.Platform;
 
 const agenda = require(path.join(alvo, 'servicos/agendaLocal.js'));
 const store = require(path.join(alvo, 'servicos/armazenamento.js'));
@@ -132,15 +153,23 @@ function reset() {
   checar('sonecas: contador de dia anterior é ignorado', (await store.lerSonecasUsadas('alm_1')) === 0);
 
   // ===== 5. Sincronizar não apaga soneca pendente =====
+  // Repro exata da QA: soneca agendada → tela remonta → carregar() →
+  // sincronizarAgendaLocal(lista). O sync recria os triggers do alarme, então
+  // a soneca só sobrevive se o cancelamento for filtrado por `data.tipo`.
   reset();
   await agenda.sincronizarAgendaLocal([alarme()]);
   const antes = AGENDADAS.size;
   // agenda uma soneca "pendente" e guarda o id dela
-  await agenda.agendarSonecaLocal(alarme(), 5);
+  const sonecou = await agenda.agendarSonecaLocal(alarme(), 5);
+  checar('sync: agendarSonecaLocal devolve true', sonecou === true);
   const comSoneca = AGENDADAS.size;
   const idSoneca = [...AGENDADAS.entries()].find(
     ([, v]) => v.content.title.startsWith('Soneca'),
   )[0];
+  checar('sync: soneca marcada com data.tipo=soneca',
+    [...AGENDADAS.values()].find((v) => v.content.title.startsWith('Soneca')).content.data.tipo === 'soneca');
+  checar('sync: alarme marcado com data.tipo=alarme',
+    [...AGENDADAS.values()].find((v) => !v.content.title.startsWith('Soneca')).content.data.tipo === 'alarme');
   await agenda.sincronizarAgendaLocal([alarme()]);
   const depois = AGENDADAS.size;
   const usouCancelAll = log.some((l) => l.acao === 'CANCEL_ALL');
@@ -151,6 +180,35 @@ function reset() {
     depois === antes + 1,
     `antes=${antes} comSoneca=${comSoneca} depois=${depois}`,
   );
+
+  // Soneca órfã (alarme excluído) não pode sobreviver: acordaria o usuário por
+  // um alarme que não existe mais.
+  reset();
+  await agenda.sincronizarAgendaLocal([alarme()]);
+  await agenda.agendarSonecaLocal(alarme(), 5);
+  const idOrfa = [...AGENDADAS.entries()].find(
+    ([, v]) => v.content.title.startsWith('Soneca'),
+  )[0];
+  await agenda.sincronizarAgendaLocal([]);
+  checar('sync: soneca de alarme excluído é descartada', !AGENDADAS.has(idOrfa));
+  checar('sync: ... e nenhum trigger de alarme sobra', AGENDADAS.size === 0, `n=${AGENDADAS.size}`);
+
+  // Sonegar de novo dispensa a soneca anterior (não podem tocar duas).
+  reset();
+  await agenda.sincronizarAgendaLocal([alarme()]);
+  await agenda.agendarSonecaLocal(alarme(), 5);
+  const primeiraSoneca = [...AGENDADAS.keys()].find((k) => AGENDADAS.get(k).content.title.startsWith('Soneca'));
+  await agenda.agendarSonecaLocal(alarme(), 5);
+  const sonecasVivas = [...AGENDADAS.values()].filter((v) => v.content.title.startsWith('Soneca')).length;
+  checar('soneca: sonegar de novo deixa só uma pendente', sonecasVivas === 1, `vivas=${sonecasVivas}`);
+  checar('soneca: a anterior foi cancelada', !AGENDADAS.has(primeiraSoneca));
+
+  // Desligar o alarme (desafio concluído) cancela a soneca pendente.
+  reset();
+  await agenda.sincronizarAgendaLocal([alarme()]);
+  await agenda.agendarSonecaLocal(alarme(), 5);
+  const canceladas = await agenda.cancelarSonecasDoAlarme('alm_1');
+  checar('soneca: cancelarSonecasDoAlarme remove a pendente', canceladas === 1 && ![...AGENDADAS.values()].some((v) => v.content.title.startsWith('Soneca')), `canceladas=${canceladas}`);
 
   // ===== 6. Teto de notificações (iOS descarta acima de 64) =====
   reset();

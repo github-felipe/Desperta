@@ -12,6 +12,7 @@ import {
   zerarSonecas,
 } from './src/servicos/armazenamento';
 import {
+  cancelarSonecasDoAlarme,
   cancelarTodaAgendaLocal,
   limparNotificacaoDoAlarme,
   reagendarAlarmeUnico,
@@ -69,8 +70,16 @@ export default function App() {
     }
 
     const aoReceber = Notifications.addNotificationReceivedListener((notificacao) => {
-      const alarmeId = notificacao.request.content.data?.alarmeId;
+      const { alarmeId, tipo } = notificacao.request.content.data ?? {};
       if (typeof alarmeId !== 'string') return;
+      if (tipo === 'soneca') {
+        // A soneca tocou: o trigger já foi consumido. Não zera o contador do
+        // dia — o ciclo novo é do disparo do despertador, não da soneca; zerar
+        // aqui devolveria o limite cheio a cada soneca e o limite viraria
+        // decorativo (sonecas infinitas).
+        cancelarSonecasDoAlarme(alarmeId).catch(() => {});
+        return;
+      }
       // Disparo real = ciclo novo: o limite de sonecas volta a valer inteiro.
       zerarSonecas(alarmeId).catch(() => {});
     });
@@ -107,6 +116,8 @@ export default function App() {
       // Alarme de ocorrência única não tem trigger repetido: sem reagendar
       // aqui ele fica "ativo" na UI e morto no aparelho.
       reagendarAlarmeUnico(atual),
+      // Soneca ainda pendente morre com o encerramento: o ciclo acabou.
+      cancelarSonecasDoAlarme(atual.id),
     ]);
   }
 
