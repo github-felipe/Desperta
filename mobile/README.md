@@ -31,6 +31,11 @@ npx expo start                  # depois disso, só para JS/TS
 > (ou não toca até o desbloqueio, em OEM agressivo). Declarar a permissão no
 > `app.json` só tem efeito em build nativo. Detalhes, medição e o passo a passo
 > do build estão em [docs/dev-build.md](docs/dev-build.md).
+>
+> **O sintoma confunde:** a doc do Expo diz que "local notifications remain
+> available in Expo Go" — é verdade, e é por isso que engana. A notificação
+> **toca**; o que degrada é o *horário*. O usuário não relata "não notificou",
+> relata "notificou 12 minutos atrasado" ou "só apareceu na gaveta".
 
 `EXPO_PUBLIC_API_URL` no `.env` precisa apontar para a API Go:
 

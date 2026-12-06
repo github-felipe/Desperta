@@ -137,6 +137,14 @@ permissão nasce negada e todo usuário novo depende do botão **Permitir**. As
 duas juntas cobrem a faixa inteira; a UI de pedido continua existindo como
 caminho de recuperação para quem revogar em 12/12L.
 
+`USE_EXACT_ALARM` é a permissão **primária** aqui, e a doc oficial diz isso sem
+rodeio: *"Calendar and alarm clock apps should declare `USE_EXACT_ALARM`"*
+(`developer.android.com/develop/background-work/services/alarms`). Ela é
+concedida na instalação e não é revogável, então o caminho feliz
+(Android 13+) não tem prompt, não tem "usuário negou" e não tem degradação
+silenciosa. `SCHEDULE_EXACT_ALARM` fica como segunda declaração **só** porque
+`USE_EXACT_ALARM` não existe antes da API 33.
+
 `USE_EXACT_ALARM` está sujeita a política do Google Play: só pode ir para a loja
 quem se qualifica como app de despertador/calendário — o Desperta se qualifica
 pelo próprio propósito do produto.
