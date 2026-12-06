@@ -132,10 +132,7 @@ if (buildOk) {
   //     disparo — sem toque na tela. Medido POR COMPORTAMENTO: a sonda da QA
   //     mede por regex e dá FALHA em código correto (ver o cabeçalho de
   //     `scripts/verifica-som-do-alarme.cjs`).
-  //     O card de follow-up mostrou que duas asserções desta sonda eram
-  //     vacuamente verdadeiras; por isso ela agora se testa: injeta cada
-  //     defeito numa cópia do build e exige linha FALHA no lugar certo.
-  ok = rodar('Despertador: som escolhido, canal de alarme, loop no disparo (+2 controles negativos)', 'node', [
+  ok = rodar('Despertador: som escolhido, canal de alarme e loop no disparo', 'node', [
     'scripts/verifica-som-do-alarme.cjs', saida, buildApp,
   ]) && ok;
 
