@@ -88,10 +88,14 @@ if (MUTACAO) {
   try {
     if (MUTACAO === 'som-fixo') {
       if (!appMutado) throw new Error('esta mutação exige o build do App');
+      // A assinatura ganhou o 2º argumento (dono é o nativo quando o módulo
+      // está no comando), então a mutação casa só o prefixo até `audio` — se a
+      // chamada mudar de novo, a mutação falha ALTO (exit 4) em vez de passar
+      // silenciosa, que é o comportamento desejado de um controle negativo.
       aplicarMutacao(
         path.join(appMutado, 'App.js'),
-        'iniciarSomDoAlarme)(resolvido.alarme.audio)',
-        "iniciarSomDoAlarme)('bipe')",
+        'iniciarSomDoAlarme)(resolvido.alarme.audio',
+        "iniciarSomDoAlarme)('bipe'",
       );
     } else if (MUTACAO === 'sem-remove') {
       // As DUAS cópias compiladas do dono do som (`servicos/` e

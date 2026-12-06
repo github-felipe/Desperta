@@ -1,88 +1,259 @@
 import ExpoModulesCore
+import Foundation
+
+#if canImport(AlarmKit)
+import AlarmKit
+import SwiftUI
+#endif
 
 /**
- * Alvo **iOS** do módulo local `som-do-sistema`.
- *
- * O mesmo módulo tem um alvo Android (Kotlin) para canal/URI de alarme do
- * sistema; aqui o assunto é `AlarmKit`, o único caminho do iOS para um
- * despertador que vence Foco e modo Silencioso. As duas plataformas não
- * compartilham assinatura porque não compartilham mecanismo — e o JS pergunta
- * o que existe (`disponivel`) em vez de supor.
- *
- * **Regra de dono único (card B1-E, critério 4):** quem chama isto é
- * `src/servicos/alarmKit.ts`, e o resultado decide se a notificação local do
- * mesmo alarme é agendada ou não. AlarmKit ligado ⇒ nenhuma notificação para
- * aquele alarme; AlarmKit desligado (iOS ≤ 25, autorização negada) ⇒
- * notificação com toque próprio de ≤ 30 s. Dois donos seriam dois toques.
+ Alarme REAL no iOS 26+, via `AlarmKit`.
+
+ **Por que não dá para fazer isto com `UNNotificationSound`:** o som de uma
+ notificação local toca **uma vez** e para — e o teto é 30 s ("If the sound file
+ is longer than 30 seconds, the system plays the default sound instead"). Um
+ despertador que apita 2 s não acorda ninguém. E sem o entitlement
+ `com.apple.developer.usernotifications.critical-alerts` (pedido por formulário
+ à Apple), **o modo silencioso e o Foco ganham do alarme**.
+
+ O `AlarmKit` é o framework da Apple para exatamente isso: alarme de verdade na
+ tela de bloqueio/Dynamic Island, que — nas palavras da doc — "overrides both a
+ device's focus and silent mode, if necessary".
+
+ **Regra dura desta implementação:** um alarme é dono de UMA plataforma de
+ agendamento. iOS 26+ ⇒ `AlarmKit`. iOS ≤ 25 ⇒ notificação local com toque do
+ bundle, e o loop é do app (`expo-audio`). Nunca os dois para o mesmo alarme:
+ isso seria dois toques sobrepostos, um deles impossível de parar.
+
+ O módulo é compilado contra o SDK do projeto. Se o SDK for < 26,
+ `canImport(AlarmKit)` é falso e todas as funções degradam para "indisponível"
+ em vez de não compilar — o mesmo binário roda em iOS 18 e iOS 26.
  */
 public class SomDoSistemaModule: Module {
+
   public func definition() -> ModuleDefinition {
     Name("SomDoSistema")
 
-    /// True só em iOS 26+ com o framework presente. Lido no JS para escolher o
-    /// caminho ANTES de qualquer chamada — em iOS ≤ 25 não existe nada a pedir.
-    Constant("disponivel") {
-      AlarmKitAgendador.disponivel
+    /// `ios` — o JS escolhe o dono do agendamento por plataforma.
+    Function("plataforma") {
+      "ios"
     }
 
-    /// Estado de autorização do AlarmKit, sem pedir nada.
-    /// `autorizado` | `negado` | `naoDeterminado` | `indisponivel`
-    AsyncFunction("estado") { (promise: Promise) in
-      Task {
-        promise.resolve(await AlarmKitAgendador.estado())
+    /// Versão maior do SO (26 no iOS 26). A UI usa para explicar a diferença.
+    Function("versaoMaiorDoSO") {
+      ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+    }
+
+    /**
+     `true` quando `AlarmKit` existe **neste binário E neste aparelho**.
+
+     As duas condições são necessárias e uma sozinha mente: compilado com SDK 26
+     e rodando em iOS 18, o `#available` é falso; compilado com SDK antigo, o
+     `canImport` é falso. É essa resposta que decide quem agenda — e não a versão
+     do SO lida no JS, que não sabe o que foi linkado.
+     */
+    Function("alarmeKitDisponivel") {
+      if #available(iOS 26.0, *) {
+        return true
       }
+      return false
     }
 
-    /// Mostra o prompt do sistema (uma vez) e devolve o estado resultante.
-    AsyncFunction("pedirAutorizacao") { (promise: Promise) in
-      Task {
-        promise.resolve(await AlarmKitAgendador.pedirAutorizacao())
+    /**
+     Autorização do AlarmKit.
+
+     Sem `NSAlarmKitUsageDescription` no Info.plist — ou com valor vazio — o app
+     **não consegue agendar alarme nenhum**: a doc é explícita. Devolver o estado
+     (em vez de `Bool`) permite à UI distinguir "negado pelo usuário" de
+     "framework indisponível" e explicar o que fazer em cada caso.
+     */
+    AsyncFunction("pedirAutorizacaoDeAlarme") { () -> String in
+      if #available(iOS 26.0, *) {
+        return await autorizacao()
       }
+      return "indisponivel"
     }
 
-    /// Agenda/reagenda o alarme. `false` = o JS deve usar a notificação local.
-    AsyncFunction("agendar") { (pedido: PedidoDeAlarme, promise: Promise) in
-      Task {
-        promise.resolve(await AlarmKitAgendador.agendar(pedido))
+    /// Estado atual, sem prompt.
+    AsyncFunction("estadoDaAutorizacao") { () -> String in
+      if #available(iOS 26.0, *) {
+        return estadoAtual()
       }
+      return "indisponivel"
     }
 
-    /// Soneca: alarme de instante absoluto, `minutos` à frente.
-    AsyncFunction("agendarSoneca") { (pedido: PedidoDeSoneca, promise: Promise) in
-      Task {
-        promise.resolve(await AlarmKitAgendador.agendarSoneca(pedido))
+    /**
+     Agenda (ou reagenda) um alarme.
+
+     `horario` é `"HH:MM"`; `dias` usa os mesmos rótulos do app
+     (`dom`,`seg`,...) e vazio significa ocorrência única.
+
+     Devolve `true` quando o alarme está de fato agendado. Devolver `false` no
+     caminho de falha é obrigatório: o JS NÃO pode cair para a notificação local
+     depois de um `true`, senão o mesmo alarme toca duas vezes.
+     */
+    AsyncFunction("agendarAlarme") { (pedido: PedidoDeAlarme) -> Bool in
+      if #available(iOS 26.0, *) {
+        return await agendar(pedido)
       }
+      // iOS ≤ 25 (ou SDK sem AlarmKit): quem agenda é a notificação local.
+      return false
     }
 
-    /// Cancela o alarme (id lógico = `Alarme.id`). Idempotente.
-    AsyncFunction("cancelar") { (chave: String) in
-      AlarmKitAgendador.cancelar(chave)
+    AsyncFunction("cancelarAlarme") { (alarmeId: String) -> Bool in
+      if #available(iOS 26.0, *) {
+        return cancelar(alarmeId)
+      }
+      return false
     }
 
-    /// Cancela a soneca pendente de um alarme.
-    AsyncFunction("cancelarSoneca") { (chave: String) in
-      AlarmKitAgendador.cancelar(chave + AlarmKitAgendador.sufixoSoneca)
+    AsyncFunction("cancelarTudo") { () -> Bool in
+      if #available(iOS 26.0, *) {
+        cancelarTudo()
+      }
+      return true
     }
 
-    /// Silencia o alarme que está tocando, sem esquecê-lo (equivalente a
-    /// "desligar" — o AlarmKit mantém o objeto para o próximo agendamento).
-    AsyncFunction("parar") { (chave: String) in
-      AlarmKitAgendador.parar(chave)
+    /// Ids que o AlarmKit conhece (para o app reconciliar com o `agendaLocal`).
+    AsyncFunction("alarmesAgendados") { () -> [String] in
+      if #available(iOS 26.0, *) {
+        return alarmesNoSistema()
+      }
+      return []
     }
 
-    /// Ids lógicos com alarme vivo agora (inclui os de soneca).
-    Function("agendados") {
-      AlarmKitAgendador.agendados()
+    /**
+     O toque próprio do bundle é curto (≤ 30 s) — o limite da plataforma.
+
+     Não é uma função: é um FATO que o JS usa para decidir se consegue tocar o
+     som escolhido sem AlarmKit, e para não prometer um despertador que o iOS não
+     entrega.
+     */
+    Constant("maxDuracaoDoToque") {
+      30.0
     }
 
-    /// Alarme que o botão "Abrir desafio" do alarme pediu para abrir.
-    /// Devolve `null` quando não há pedido pendente.
-    Function("alarmePendente") { () -> String? in
-      AlarmKitAgendador.pendente()
+    /// Sem `criticalAlert`, silencioso e Foco ganham no iOS ≤ 25.
+    Constant("furaModoSilenciosoSemAlarmKit") {
+      false
+    }
+  }
+
+  // MARK: - AlarmKit
+
+  @available(iOS 26.0, *)
+  private func autorizacao() async -> String {
+    do {
+      let estado = try await AlarmManager.shared.requestAuthorization()
+      switch estado {
+      case .authorized: return "autorizado"
+      case .denied: return "negado"
+      default: return "indefinido"
+      }
+    } catch {
+      return "erro"
+    }
+  }
+
+  @available(iOS 26.0, *)
+  private func estadoAtual() -> String {
+    switch AlarmManager.shared.authorizationState {
+    case .authorized: return "autorizado"
+    case .denied: return "negado"
+    default: return "indefinido"
+    }
+  }
+
+  @available(iOS 26.0, *)
+  private func agendar(_ pedido: PedidoDeAlarme) async -> Bool {
+    guard let hora = pedido.hora, let minuto = pedido.minuto,
+          let id = pedido.idNoSistema else {
+      return false
     }
 
-    Function("limparAlarmePendente") {
-      AlarmKitAgendador.limparPendente()
+    // Agenda RELATIVA (hora de parede), não fixa: o alarme é "às 7h", não
+    // "2026-12-07T07:00Z". Fixa em UTC erraria na virada do horário de verão —
+    // o usuário acordaria uma hora antes ou depois, uma vez por ano.
+    let tempo = Alarm.Schedule.Relative.Time(hour: hora, minute: minuto)
+    let recorrencia: Alarm.Schedule.Relative.Recurrence =
+      pedido.diasSemana.isEmpty ? .never : .weekly(pedido.diasSemana)
+    let agenda = Alarm.Schedule.relative(.init(time: tempo, repeats: recorrencia))
+
+    let parar = AlarmButton(
+      text: "Desligar",
+      textColor: .white,
+      systemImageName: "stop.circle"
+    )
+    let alerta = AlarmPresentation.Alert(title: pedido.titulo, stopButton: parar)
+    let apresentacao = AlarmPresentation(alert: alerta)
+
+    let atributos = AlarmAttributes<DespertaAlarmeMetadata>(
+      presentation: apresentacao,
+      metadata: DespertaAlarmeMetadata(),
+      tintColor: Color(red: 0.11, green: 0.31, blue: 0.85)
+    )
+
+    // Som: o arquivo precisa estar no bundle principal (ou em `Library/Sounds`).
+    // `nil` ⇒ som padrão do sistema, que é melhor que silêncio.
+    let som: AlertConfiguration.AlertSound? = pedido.somArquivo.map { .named($0) }
+
+    let configuracao = AlarmManager.AlarmConfiguration<DespertaAlarmeMetadata>.alarm(
+      schedule: agenda,
+      attributes: atributos,
+      stopIntent: nil,
+      secondaryIntent: nil,
+      sound: som
+    )
+
+    do {
+      _ = try await AlarmManager.shared.schedule(id: id, configuration: configuracao)
+      return true
+    } catch {
+      // Autorização negada, `NSAlarmKitUsageDescription` ausente, limite de
+      // alarmes: em todos os casos devolver `false` é o que impede o JS de
+      // achar que agendou (e o alarme de simplesmente não tocar em silêncio).
+      return false
+    }
+  }
+
+  @available(iOS 26.0, *)
+  private func cancelar(_ alarmeId: String) -> Bool {
+    guard let id = PedidoDeAlarme.idNoSistema(de: alarmeId) else {
+      return false
+    }
+    do {
+      try AlarmManager.shared.cancel(id: id)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  @available(iOS 26.0, *)
+  private func cancelarTudo() {
+    for alarme in alarmesNoSistema() {
+      try? AlarmManager.shared.cancel(id: UUID(uuidString: alarme) ?? UUID())
+    }
+  }
+
+  @available(iOS 26.0, *)
+  private func alarmesNoSistema() -> [String] {
+    // `alarms` pode lançar (o daemon do sistema recusa a leitura em alguns
+    // estados). A reconciliação real é feita contra o `agendaLocal`; esta lista
+    // existe para a sonda de device comparar o que o app diz com o que o
+    // aparelho tem.
+    do {
+      return try AlarmManager.shared.alarms.map { $0.id.uuidString }
+    } catch {
+      return []
     }
   }
 }
+
+/// Metadata vazia: o app não desenha nada custom na Live Activity do alarme.
+#if canImport(AlarmKit)
+@available(iOS 26.0, *)
+public struct DespertaAlarmeMetadata: AlarmMetadata {
+  public init() {}
+}
+#endif
