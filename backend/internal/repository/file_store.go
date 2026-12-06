@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,7 +28,11 @@ import (
 // HTTP e qualquer campo novo do model continua sendo persistido sozinho.
 type usuarioEmDisco struct {
 	model.Usuario
-	SenhaHash string `json:"senha_hash"`
+	// omitempty: conta gravada por versao sem persistencia de hash nao tem
+	// senha_hash e nao deve ganhar um `senha_hash: ""` ao regravar o arquivo —
+	// o campo vazio pareceria intencional e esconderia que a conta perdeu a
+	// senha.
+	SenhaHash string `json:"senha_hash,omitempty"`
 }
 
 func (u usuarioEmDisco) paraModel() model.Usuario {
@@ -77,10 +82,22 @@ func NovoFileStore(path string) (*FileStore, error) {
 	if err := json.Unmarshal(dados, &snap); err != nil {
 		return nil, err
 	}
+	semHash := 0
 	for id, u := range snap.Usuarios {
 		usuario := u.paraModel()
 		s.usuarios[id] = usuario
 		s.porEmail[strings.ToLower(usuario.Email)] = id
+		if usuario.SenhaHash == "" {
+			semHash++
+		}
+	}
+	// Arquivo gravado pela versao que perdia o hash: essas contas nao tem como
+	// autenticar (o hash se perdeu, nao ha o que recuperar) e continuam
+	// ocupando o e-mail. Avisar na subida e o minimo; a decisao de limpar fica
+	// com quem opera o ambiente de dev.
+	if semHash > 0 {
+		log.Printf("aviso: %d conta(s) em %s sem senha_hash (gravadas por versao sem persistencia de hash) e sem como autenticar; remova essas entradas do arquivo e cadastre de novo",
+			semHash, path)
 	}
 	for id, a := range snap.Alarmes {
 		s.alarmes[id] = a

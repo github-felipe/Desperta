@@ -66,6 +66,23 @@ curl -s -X DELETE "$API/v1/alarmes/$ID" -H "$H"
 curl -i -s "$API/v1/alarmes"
 ```
 
+### Login depois de reiniciar o servidor
+
+O passo 3 prova o login contra o processo que acabou de cadastrar a conta. O que
+quebrava era o **reinício**: o arquivo local não guardava o hash da senha, então
+tudo funcionava em memória e o primeiro login depois de `Ctrl+C` + `go run ./cmd/api`
+devolvia 401 para sempre. Repita o passo 3 com o servidor reiniciado — precisa
+continuar 200:
+
+```bash
+# reinicie o servidor (Ctrl+C e suba de novo), depois:
+curl -s -X POST "$API/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  --data-binary "@curl/login.json" | jq -r .token
+# e confira que o hash esta no arquivo (uma linha por conta):
+jq -r '.usuarios[] | "\(.email) \(.senha_hash[0:7])"' backend/data/desperta.json
+```
+
 ## Windows PowerShell
 
 ```powershell

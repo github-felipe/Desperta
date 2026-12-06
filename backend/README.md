@@ -15,6 +15,14 @@ Sobe em `http://localhost:8080` gravando em `data/desperta.json` (ignorado pelo 
 O `JWT_SECRET` do `.env.example` já tem os 32 caracteres mínimos; troque por um
 valor aleatório antes de qualquer uso real.
 
+O arquivo guarda os hashes bcrypt das senhas (permissão `0600`) — é ele que
+mantém o login funcionando depois de reiniciar o processo. Versões anteriores
+gravavam as contas **sem** `senha_hash`: essas contas continuam no arquivo,
+ocupam o e-mail (o cadastro responde 409) e não autenticam mais — o hash se
+perdeu, não há como recuperá-lo. O servidor avisa na subida quantas estão nessa
+situação; a saída é apagar o `data/desperta.json` (perde também os alarmes, que
+são só de desenvolvimento) ou remover essas entradas do JSON e cadastrar de novo.
+
 ## Testar
 
 ```bash
@@ -24,7 +32,9 @@ go build ./...   # compila tudo
 
 A suíte cobre o fluxo CRUD completo, isolamento entre contas, rate limit de login
 e regressões de contrato (limite de 30 sob concorrência, PUT parcial, `opcoes` de
-desafio, corpo grande → 413, corpo com dois objetos JSON → 400).
+desafio, corpo grande → 413, corpo com dois objetos JSON → 400). Um teste sobe o
+router sobre um arquivo real e reabre o store duas vezes, para o login pós-restart
+não regredir — com store só em memória o bug de persistência passava invisível.
 
 Para testar a API de verdade pelo terminal, veja [`../curl/README.md`](../curl/README.md).
 
