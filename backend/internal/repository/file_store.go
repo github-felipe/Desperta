@@ -12,9 +12,37 @@ import (
 	"github.com/seu-usuario/desperta/backend/internal/model"
 )
 
+// usuarioEmDisco e a forma como o usuario vai para o arquivo local.
+//
+// O model.Usuario marca SenhaHash com `json:"-"` para que o hash NUNCA apareca
+// em resposta HTTP (register/login/me serializam mapas a mao, mas o campo fica
+// protegido em qualquer caminho que serialize o model inteiro). O efeito
+// colateral era o arquivo: salvar o model direto gravava o usuario sem hash e
+// TODO login falhava depois de reiniciar o processo no driver file — bug que
+// nao atinge producao (DynamoDB usa dynamodbav, nao json) mas quebra quem clona
+// o projeto e roda local.
+//
+// A heranca anonima achata os campos do model no JSON e o SenhaHash entra num
+// campo proprio (senha_hash). Assim o hash e gravado sem reabrir a resposta
+// HTTP e qualquer campo novo do model continua sendo persistido sozinho.
+type usuarioEmDisco struct {
+	model.Usuario
+	SenhaHash string `json:"senha_hash"`
+}
+
+func (u usuarioEmDisco) paraModel() model.Usuario {
+	usuario := u.Usuario
+	usuario.SenhaHash = u.SenhaHash
+	return usuario
+}
+
+func usuarioParaDisco(u model.Usuario) usuarioEmDisco {
+	return usuarioEmDisco{Usuario: u, SenhaHash: u.SenhaHash}
+}
+
 type snapshot struct {
-	Usuarios map[string]model.Usuario `json:"usuarios"`
-	Alarmes  map[string]model.Alarme  `json:"alarmes"`
+	Usuarios map[string]usuarioEmDisco `json:"usuarios"`
+	Alarmes  map[string]model.Alarme   `json:"alarmes"`
 }
 
 // FileStore implementa Store em memoria e persiste em JSON quando path != "".
@@ -50,8 +78,9 @@ func NovoFileStore(path string) (*FileStore, error) {
 		return nil, err
 	}
 	for id, u := range snap.Usuarios {
-		s.usuarios[id] = u
-		s.porEmail[strings.ToLower(u.Email)] = id
+		usuario := u.paraModel()
+		s.usuarios[id] = usuario
+		s.porEmail[strings.ToLower(usuario.Email)] = id
 	}
 	for id, a := range snap.Alarmes {
 		s.alarmes[id] = a
@@ -66,8 +95,12 @@ func (s *FileStore) salvarLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
+	usuarios := make(map[string]usuarioEmDisco, len(s.usuarios))
+	for id, u := range s.usuarios {
+		usuarios[id] = usuarioParaDisco(u)
+	}
 	raw, err := json.MarshalIndent(snapshot{
-		Usuarios: s.usuarios,
+		Usuarios: usuarios,
 		Alarmes:  s.alarmes,
 	}, "", "  ")
 	if err != nil {
