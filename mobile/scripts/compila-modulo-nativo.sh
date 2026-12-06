@@ -46,14 +46,62 @@ SAIDA="${1:-$(mktemp -d)}"
 ANDROID_JAR="${ANDROID_JAR:-$HOME/Android/Sdk/platforms/android-37.0/android.jar}"
 CACHE="${GRADLE_CACHE:-$HOME/.gradle/caches/modules-2/files-2.1}"
 
+# cache de dependências baixadas (quando não há cache do Gradle)
+DEP_CACHE="${DEP_CACHE:-${TMPDIR:-/tmp}/desperta-deps}"
+
+# Endereço Maven Central de cada artefato. Mantido em tabela explícita para o
+# download ser reprodutível: versão pinada, não "+" nem "latest".
+# Devolve "BASE|caminho-do-artefato". AndroidX NAO esta no Maven Central -
+# fica em dl.google.com/dl/android/maven2. Usar o repositorio errado da
+# 404 e o gate pulava por dependencia "ausente" que existe.
+maven_url() {
+  case "$1" in
+    kotlin-compiler-embeddable-2*.jar) echo "CENTRAL|org/jetbrains/kotlin/kotlin-compiler-embeddable/2.2.0/kotlin-compiler-embeddable-2.2.0.jar" ;;
+    kotlin-stdlib-2*.jar)              echo "CENTRAL|org/jetbrains/kotlin/kotlin-stdlib/2.2.0/kotlin-stdlib-2.2.0.jar" ;;
+    kotlin-reflect-2*.jar)             echo "CENTRAL|org/jetbrains/kotlin/kotlin-reflect/2.2.0/kotlin-reflect-2.2.0.jar" ;;
+    kotlin-script-runtime-2*.jar)      echo "CENTRAL|org/jetbrains/kotlin/kotlin-script-runtime/2.2.0/kotlin-script-runtime-2.2.0.jar" ;;
+    kotlin-daemon-embeddable-2*.jar)   echo "CENTRAL|org/jetbrains/kotlin/kotlin-daemon-embeddable/2.2.0/kotlin-daemon-embeddable-2.2.0.jar" ;;
+    kotlinx-coroutines-core-jvm-*.jar) echo "CENTRAL|org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.0/kotlinx-coroutines-core-jvm-1.8.0.jar" ;;
+    annotations-13*.jar)               echo "CENTRAL|org/jetbrains/annotations/13.0/annotations-13.0.jar" ;;
+    annotations-23*.jar)               echo "CENTRAL|org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar" ;;
+    annotation-jvm-1.9.1.jar)          echo "GOOGLE|androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1.jar" ;;
+    core-1.*.aar)                      echo "GOOGLE|androidx/core/core/1.13.1/core-1.13.1.aar" ;;
+    *) echo "" ;;
+  esac
+}
+
+# Resolve um artefato: cache do Gradle -> cache de download -> Maven Central.
+# Só devolve 3 (não determinável) quando o download TAMBÉM falha — com rede, o
+# gate roda em qualquer máquina limpa; sem rede e sem cache, é PULADO honesto.
 pegar() {
-  local achado
-  achado="$(find "$CACHE" -name "$1" 2>/dev/null | head -1)"
-  if [ -z "$achado" ]; then
-    echo "ERRO: '$1' não encontrado em $CACHE" >&2
+  local padrao="$1" achado url destino
+  achado="$(find "$CACHE" -name "$padrao" 2>/dev/null | head -1)"
+  if [ -n "$achado" ]; then printf '%s' "$achado"; return 0; fi
+
+  achado="$(find "$DEP_CACHE" -name "$padrao" 2>/dev/null | head -1)"
+  if [ -n "$achado" ]; then printf '%s' "$achado"; return 0; fi
+
+  receita="$(maven_url "$padrao")"
+  if [ -z "$receita" ]; then
+    echo "ERRO: sem receita de download para '$padrao'" >&2
     return 1
   fi
-  printf '%s' "$achado"
+  base="${receita%%|*}"; url="${receita#*|}"
+  case "$base" in
+    GOOGLE)  repo="https://dl.google.com/dl/android/maven2" ;;
+    *)       repo="https://repo1.maven.org/maven2" ;;
+  esac
+
+  mkdir -p "$DEP_CACHE"
+  destino="$DEP_CACHE/$(basename "$url")"
+  echo "baixando $(basename "$url") de $base" >&2
+  if curl -fsSL --retry 3 --max-time 120 "$repo/$url" -o "$destino.part" 2>/dev/null; then
+    mv "$destino.part" "$destino"
+    printf '%s' "$destino"; return 0
+  fi
+  rm -f "$destino.part" 2>/dev/null
+  echo "PULADO: '$padrao' não está no cache e o Maven Central não respondeu" >&2
+  return 1
 }
 
 SEM_DEPENDENCIA=3
