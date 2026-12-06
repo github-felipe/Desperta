@@ -306,6 +306,40 @@ async function entregaDeAlarme(): Promise<Entrega> {
   return (await estadoAlarmeExato()) === 'concedido' ? 'alarmClock' : 'bestEffort';
 }
 
+/**
+ * Resultado honesto da sincronização.
+ *
+ * Antes a função não devolvia nada útil (ou devolvia `{agendados, falhas}` em
+ * outra árvore) e a tela descartava — falha parcial ficava invisível: 30
+ * alarmes com 5 falhas mostravam a lista inteira e nenhum aviso, e o usuário
+ * só descobria no dia em que o despertador não tocava.
+ */
+export interface ResultadoAgenda {
+  /** `false` na web: não há agenda local, e isso não é falha. */
+  suportado: boolean;
+  /** Triggers criados com sucesso. */
+  agendados: number;
+  /** Triggers que falharam mesmo depois da re-tentativa. */
+  falhas: number;
+  /** Ocorrências que não couberam no orçamento do sistema. */
+  cortados: number;
+  /** Alarmes que perderam pelo menos uma ocorrência (ou todas). */
+  alarmesIncompletos: string[];
+  /** Entrega efetiva: `bestEffort` significa "pode atrasar" no Android. */
+  entrega: Entrega;
+}
+
+function resultadoVazio(suportado: boolean): ResultadoAgenda {
+  return {
+    suportado,
+    agendados: 0,
+    falhas: 0,
+    cortados: 0,
+    alarmesIncompletos: [],
+    entrega: 'alarmClock',
+  };
+}
+
 /** Próxima vez que este dia da semana toca neste horário (hoje conta). */
 function proximaOcorrenciaDoDia(
   dia: DiaSemana,
@@ -475,17 +509,24 @@ function candidatosDoAlarme(
  * `alarmeId` mas tem `tipo: 'soneca'`, fica viva — antes ela era cancelada pelo
  * sync que rodava logo após o toque em "Soneca" e o despertador nunca voltava.
  */
-export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
+export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<ResultadoAgenda> {
   if (Platform.OS === 'web') {
-    return;
+    return resultadoVazio(false);
   }
+
+  const resultado = resultadoVazio(true);
+  resultado.entrega = await entregaDeAlarme();
 
   const permitido = await prepararPermissoesECanal();
   if (!permitido) {
-    return;
+    // Permissão de notificação negada: nenhum trigger existe, e isso precisa
+    // chegar à tela — não é "tudo certo, lista vazia".
+    const ativos = alarmes.filter((a) => a.ativo && !a.excluido);
+    resultado.falhas = ativos.length;
+    resultado.alarmesIncompletos = ativos.map((a) => a.id);
+    return resultado;
   }
 
-  const entrega = await entregaDeAlarme();
   const registroAnterior = await lerRegistro();
 
   // Anfra de triggers de alarme: registro local + o que o sistema reporta.
@@ -497,7 +538,7 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
     }
   }
 
-  const plano = planejarTriggers(alarmes, entrega);
+  const plano = planejarTriggers(alarmes, resultado.entrega);
   const idsPorAlarme: RegistroPorAlarme = {};
   const novosIds = new Set<string>();
   let falhas = 0;
@@ -550,6 +591,12 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<void> {
   }
 
   await gravarRegistro({ alarmes: idsPorAlarme, sonecas });
+
+  resultado.agendados = novosIds.size;
+  resultado.falhas = falhas;
+  resultado.cortados = plano.cortados.length;
+  resultado.alarmesIncompletos = [...plano.limitados];
+  return resultado;
 }
 
 /**

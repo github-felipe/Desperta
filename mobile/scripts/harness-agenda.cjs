@@ -305,6 +305,58 @@ function reset() {
     new Set([...AGENDADAS.values()].map((v) => v.content.data.alarmeId)).size === 30,
     `alarmes distintos=${new Set([...AGENDADAS.values()].map((v) => v.content.data.alarmeId)).size}`);
 
+  // ===== R6. O retorno do sync é honesto (falha parcial visível) =====
+  platform.OS = 'ios';
+  exactAlarm = 'granted';
+  reset();
+  const okRes = await agenda.sincronizarAgendaLocal([alarme()]);
+  checar('R6: sync devolve objeto (não void) com suporte/entrega/contagens',
+    okRes && typeof okRes === 'object' && okRes.suportado === true &&
+      okRes.agendados === 5 && okRes.falhas === 0 && okRes.cortados === 0 &&
+      okRes.alarmesIncompletos.length === 0 && okRes.entrega === 'alarmClock',
+    `agendados=${okRes.agendados} falhas=${okRes.falhas} cortados=${okRes.cortados}`);
+
+  // Falha parcial: 2 triggers falham de forma persistente (mais que as 2
+  // tentativas de um deles) e o resto agenda. Antes isso era invisível.
+  reset();
+  falharAgendamento = 4; // 1º trigger: 2 tentativas; 2º trigger: 2 tentativas
+  const parcial = await agenda.sincronizarAgendaLocal([alarme()]);
+  checar('R6: falha parcial reporta falhas>0', parcial.falhas === 2, `falhas=${parcial.falhas}`);
+  checar('R6: falha parcial reporta os alarmes afetados',
+    parcial.alarmesIncompletos.includes('alm_1'), `incompletos=${parcial.alarmesIncompletos.join(',')}`);
+  checar('R6: falha parcial ainda agenda o resto', parcial.agendados === 3, `agendados=${parcial.agendados}`);
+  falharAgendamento = 0;
+
+  // Permissão de notificação negada: não é "lista vazia, tudo bem".
+  reset();
+  const permOriginal = require.cache['@mock:expo-notifications'].exports.getPermissionsAsync;
+  const reqOriginal = require.cache['@mock:expo-notifications'].exports.requestPermissionsAsync;
+  require.cache['@mock:expo-notifications'].exports.getPermissionsAsync = async () => ({ status: 'denied' });
+  require.cache['@mock:expo-notifications'].exports.requestPermissionsAsync = async () => ({ status: 'denied' });
+  const semPermissao = await agenda.sincronizarAgendaLocal([alarme()]);
+  checar('R6: permissão negada vira falha explícita, não silêncio',
+    semPermissao.falhas === 1 && semPermissao.alarmesIncompletos.includes('alm_1') && AGENDADAS.size === 0,
+    `falhas=${semPermissao.falhas} agendadas=${AGENDADAS.size}`);
+  require.cache['@mock:expo-notifications'].exports.getPermissionsAsync = permOriginal;
+  require.cache['@mock:expo-notifications'].exports.requestPermissionsAsync = reqOriginal;
+
+  // Orçamento estourado: `cortados` e `alarmesIncompletos` acompanham o retorno.
+  reset();
+  const retornoCorte = await agenda.sincronizarAgendaLocal(todos7);
+  checar('R6: orçamento estourado é reportado no retorno',
+    retornoCorte.cortados === 154 && retornoCorte.falhas === 0 &&
+      retornoCorte.alarmesIncompletos.length === 30 && retornoCorte.agendados === 56,
+    `cortados=${retornoCorte.cortados} incompletos=${retornoCorte.alarmesIncompletos.length}`);
+  checar('R6: caso saudável não avisa nada (sem falso positivo)',
+    (await (async () => { reset(); return agenda.sincronizarAgendaLocal([alarme()]); })()).cortados === 0);
+
+  // Web: sem agenda local, mas isso não é falha do usuário.
+  platform.OS = 'web';
+  const naWeb = await agenda.sincronizarAgendaLocal([alarme()]);
+  checar('R6: na web, suportado=false e nenhuma falha inventada',
+    naWeb.suportado === false && naWeb.falhas === 0);
+  platform.OS = 'ios';
+
   // ===== 4. Alarme "uma vez" reagenda =====
   reset();
   const unico = alarme({ id: 'alm_unico', dias_semana: [] });

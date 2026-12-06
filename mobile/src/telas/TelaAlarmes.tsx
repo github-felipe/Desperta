@@ -14,7 +14,7 @@ import {
   solicitarAlarmeExato,
   sincronizarAgendaLocal,
 } from '../servicos/agendaLocal';
-import type { EstadoAlarmeExato } from '../servicos/agendaLocal';
+import type { EstadoAlarmeExato, ResultadoAgenda } from '../servicos/agendaLocal';
 import { lerCacheAlarmes, salvarCacheAlarmes } from '../servicos/armazenamento';
 import { ehAborto, mensagemDe } from '../servicos/http';
 import { comAtivo, reverterAtivo } from '../utils/listaAlarmes';
@@ -44,6 +44,9 @@ export function TelaAlarmes({
   const [erro, setErro] = useState('');
   const [alarmeExato, setAlarmeExato] = useState<EstadoAlarmeExato | null>(null);
   const [pedindoExato, setPedindoExato] = useState(false);
+  /** Resultado da última sincronização da agenda local (null = ainda não rodou). */
+  const [agenda, setAgenda] = useState<ResultadoAgenda | null>(null);
+  const [resincronizando, setResincronizando] = useState(false);
   const [cadastrando, setCadastrando] = useState(false);
   const [editando, setEditando] = useState<Alarme | null>(null);
 
@@ -56,11 +59,25 @@ export function TelaAlarmes({
    */
   const sequencia = useRef(0);
   const emVoo = useRef<AbortController | null>(null);
+  /** Última lista recebida da API — o retry da agenda não precisa de nova request. */
+  const ultimaLista = useRef<Alarme[]>([]);
 
   async function aplicarESincronizar(lista: Alarme[]) {
+    ultimaLista.current = lista;
     setAlarmes(lista);
     await salvarCacheAlarmes(lista);
-    await sincronizarAgendaLocal(lista);
+    // O retorno é a única forma de a tela saber que parte da agenda não foi
+    // agendada; descartá-lo (como era) escondia a falha parcial do usuário.
+    setAgenda(await sincronizarAgendaLocal(lista));
+  }
+
+  async function tentarNovamenteAgenda() {
+    setResincronizando(true);
+    try {
+      setAgenda(await sincronizarAgendaLocal(ultimaLista.current));
+    } finally {
+      setResincronizando(false);
+    }
   }
 
   async function carregar() {
@@ -215,6 +232,48 @@ export function TelaAlarmes({
             >
               <Text style={[styles.avisoAcaoTexto, { color: tema.acentoTexto }]}>
                 {pedindoExato ? 'Abrindo…' : 'Permitir'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {agenda && agenda.suportado && (agenda.falhas > 0 || agenda.cortados > 0) ? (
+        <View
+          accessibilityLiveRegion="polite"
+          accessibilityRole="alert"
+          style={[
+            styles.avisoCaixa,
+            { backgroundColor: tema.superficieSecundaria, borderColor: tema.bordaControle },
+          ]}
+        >
+          <Ionicons name="warning-outline" size={18} color={tema.perigoTexto} />
+          <Text style={[styles.avisoTexto, { color: tema.texto }]}>
+            {agenda.falhas > 0
+              ? `${agenda.falhas} ${agenda.falhas === 1 ? 'despertador não foi agendado' : 'despertares não foram agendados'} no aparelho.`
+              : `${agenda.cortados} ${agenda.cortados === 1 ? 'toque ficou' : 'toques ficaram'} de fora pelo limite do sistema.`}
+            {agenda.alarmesIncompletos.length > 0 &&
+            agenda.alarmesIncompletos.length < alarmes.length
+              ? ` ${agenda.alarmesIncompletos.length} de ${alarmes.length} alarmes afetados.`
+              : ''}
+          </Text>
+          {agenda.falhas > 0 ? (
+            <Pressable
+              onPress={tentarNovamenteAgenda}
+              disabled={resincronizando}
+              accessibilityRole="button"
+              accessibilityLabel="Tentar agendar novamente"
+              accessibilityState={{ disabled: resincronizando, busy: resincronizando }}
+              style={({ pressed }) => [
+                styles.avisoAcao,
+                {
+                  backgroundColor: tema.acento,
+                  opacity: pressed || resincronizando ? 0.75 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.avisoAcaoTexto, { color: tema.acentoTexto }]}>
+                {resincronizando ? 'Agendando…' : 'Tentar de novo'}
               </Text>
             </Pressable>
           ) : null}
