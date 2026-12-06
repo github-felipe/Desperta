@@ -37,6 +37,10 @@ const Notifications = {
   AndroidImportance: { MAX: 'max' },
   AndroidNotificationPriority: { MAX: 'max' },
   AndroidNotificationVisibility: { PUBLIC: 'public' },
+  // Enums de áudio do canal (tempo de execução no pacote real): o canal de
+  // despertador declara `usage: ALARM` para tocar no volume de alarme.
+  AndroidAudioUsage: { UNKNOWN: 0, MEDIA: 1, ALARM: 4, NOTIFICATION: 5 },
+  AndroidAudioContentType: { UNKNOWN: 0, SONIFICATION: 4 },
   SchedulableTriggerInputTypes: {
     CALENDAR: 'calendar', DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly',
     YEARLY: 'yearly', DATE: 'date', TIME_INTERVAL: 'timeInterval',

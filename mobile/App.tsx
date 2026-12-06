@@ -16,10 +16,12 @@ import {
 } from './src/servicos/armazenamento';
 import {
   cancelarSonecasDoAlarme,
+  CATEGORIA_ALARME,
   limparNotificacaoDoAlarme,
   reagendarAlarmeUnico,
   sincronizarAgendaLocal,
 } from './src/servicos/agendaLocal';
+import { iniciarSomDoAlarme, pararSomDoAlarme } from './src/servicos/alarmeSonoro';
 import {
   adotarComoLocais,
   contarPendentesPara,
@@ -139,9 +141,27 @@ export default function App() {
       return;
     }
 
-    // Ciclo de vida da soneca: ao TOCAR, o trigger já foi consumido; o
-    // contador do dia NÃO é zerado aqui — o ciclo novo é do disparo do
-    // despertador. Zerar na soneca devolveria o limite cheio a cada toque.
+    /**
+     * O DESPERTADOR toca AQUI.
+     *
+     * Este listener é o único caminho que roda quando a notificação é
+     * entregue sem ninguém tocar na tela — que é o caso normal de um
+     * despertador. Antes ele só zerava sonecas, e o som (o `player.loop` da
+     * tela de desafio) nascia no listener de TOQUE: quem não pegasse o celular
+     * nos 1–2 s do toque padrão do sistema não era acordado.
+     *
+     * Os três efeitos, na ordem em que importam:
+     *   1. som contínuo (`iniciarSomDoAlarme`) — o despertador de verdade;
+     *   2. alarme de ocorrência única recriado — a sonda reclamava, com razão,
+     *      que `reagendarAlarmeUnico` só era chamado em `concluirAlarme`: no
+     *      caminho "tocou → Desistir" o alarme ficava ativo na UI e morto no
+     *      aparelho;
+     *   3. zera o contador de sonecas — disparo real é ciclo novo.
+     *
+     * A soneca cai no ramo próprio: ela é um toque curto que o usuário pediu
+     * DE DENTRO da tela de desafio, então o som dela não é assunto deste
+     * listener (a tela ainda está montada). Só o cancelamento do trigger.
+     */
     const aoReceber = Notifications.addNotificationReceivedListener((notificacao) => {
       const { alarmeId, tipo } = notificacao.request.content.data ?? {};
       if (typeof alarmeId !== 'string') return;
@@ -149,8 +169,19 @@ export default function App() {
         cancelarSonecasDoAlarme(alarmeId).catch(() => {});
         return;
       }
+
       // Disparo real = ciclo novo.
       zerarSonecas(alarmeId).catch(() => {});
+
+      // O som precisa do alarme inteiro (áudio escolhido), não só do id — daí
+      // resolver pela mesma porta do toque: servidor → cache → locais.
+      resolverAlarmeParaToque(alarmeId, sessaoRef.current)
+        .then((resolvido) => {
+          if (!resolvido) return;
+          iniciarSomDoAlarme(resolvido.alarme.audio).catch(() => {});
+          reagendarAlarmeUnico(resolvido.alarme).catch(() => {});
+        })
+        .catch(() => {});
     });
 
     const sub = Notifications.addNotificationResponseReceivedListener((resposta) => {
@@ -175,6 +206,28 @@ export default function App() {
       sub.remove();
     };
   }, [abrirDoAlarme]);
+
+  /**
+   * Registro da categoria do despertador.
+   *
+   * Deliberadamente **sem ações** ("Soneca"/"Desligar" na gaveta): o
+   * `addNotificationResponseReceivedListener` abre a tela do desafio para
+   * qualquer `actionIdentifier`, então um botão "Desligar" que abre o desafio
+   * — ou um "Soneca" que não soneca — seria um botão que mente no pior momento
+   * possível. Registrar a categoria mesmo assim mantém o identificador
+   * resolvível no sistema (é ele que `content.categoryIdentifier` referencia)
+   * e é o gancho que um build com serviço de alarme nativo consome. Quando
+   * houver tratamento por `actionIdentifier`, as ações entram aqui.
+   */
+  useEffect(() => {
+    if (Platform.OS === 'web') {
+      return;
+    }
+    Notifications.setNotificationCategoryAsync(CATEGORIA_ALARME, []).catch(() => {
+      // Categoria é metadado da notificação; sem ela o alarme ainda toca e
+      // ainda abre no toque. Falhar aqui não pode derrubar o boot.
+    });
+  }, []);
 
   /**
    * A ÚNICA porta para o modo convidado.

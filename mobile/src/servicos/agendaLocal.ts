@@ -3,8 +3,40 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { Alarme, DiaSemana } from '../tipos';
 import { proximoDisparo } from '../utils/formatar';
+import {
+  ARQUIVO_DOS_SONS,
+  CANAL_DOS_SONS,
+  canalDoAudio,
+  somDoConteudo,
+  SONS_PADRAO,
+} from './sons';
 
-const CANAL_ID = 'desperta-alarmes';
+/**
+ * Uso de áudio dos canais de despertador.
+ *
+ * `usage: ALARM` é o ponto do R-b: sem ele o Android toca o som no **volume de
+ * notificação**, que é o que o usuário deixa quase no zero — "apitou e eu não
+ * ouvi" é o mesmo defeito que "não apitou". Com `ALARM` o som usa o volume de
+ * despertador e é roteado como alarme.
+ *
+ * `contentType: SONIFICATION` é o par correto de `ALARM` (o sistema sabe que
+ * não é música nem voz).
+ *
+ * Lido dentro da função, e não no topo do módulo, de propósito: um enum
+ * ausente no módulo nativo (plataforma sem o export, versão diferente do SDK)
+ * derrubaria o `import` inteiro e, com ele, **todo** o agendamento de alarmes —
+ * um erro de canal de som viraria "nenhum despertador agenda". Aqui o pior
+ * caso é um canal sem uso de áudio explícito, que é degradação, não queda.
+ */
+function audioDeAlarme(): {
+  usage: Notifications.AndroidAudioUsage;
+  contentType: Notifications.AndroidAudioContentType;
+} {
+  return {
+    usage: Notifications.AndroidAudioUsage.ALARM,
+    contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+  };
+}
 
 /**
  * Chave do registro local de notificações agendadas.
@@ -21,6 +53,27 @@ const CHAVE_AGENDADOS = 'desperta_notificacoes_agendadas';
 /** Discriminador em `content.data`: separa trigger de despertador de soneca. */
 const TIPO_ALARME = 'alarme';
 const TIPO_SONECA = 'soneca';
+
+/**
+ * Identificador da categoria de notificação do despertador.
+ *
+ * Serve a dois fins, e é importante não confundir:
+ *
+ * 1. **Ações** (Android e iOS): registrada por `registrarCategoriaDoAlarme()`,
+ *    é o que permite ao alarme oferecer "Soneca" e "Desligar" direto na
+ *    notificação, sem abrir o app.
+ * 2. **Dica de categoria** para o sistema: `content.categoryIdentifier` viaja
+ *    no payload e é o que um build nativo (ou um serviço de alarme) usa para
+ *    decidir apresentação — é a metade ALCANÇÁVEL do R-c.
+ *
+ * O que isto **não** faz é abrir a tela em `fullScreenIntent`: o
+ * `expo-notifications@58` não expõe esse builder (grep por `fullScreenIntent`
+ * no pacote devolve zero; o `NotificationContentInput` nem tem o campo — um
+ * `fullScreenIntent: true` aqui quebra o typecheck). Tela cheia real exige
+ * `USE_FULL_SCREEN_INTENT` no manifesto e `setFullScreenIntent()` no
+ * `NotificationCompat.Builder`, que a lib não chama. Ver o handoff.
+ */
+export const CATEGORIA_ALARME = 'desperta.alarme';
 
 /**
  * Orçamento de triggers deste app.
@@ -190,20 +243,56 @@ async function cancelarIds(ids: string[]): Promise<void> {
   );
 }
 
+/**
+ * Cria (uma vez) os canais de notificação dos sons embutidos.
+ *
+ * Android 8+ só aceita `content.sound` por CANAL — ver `sons.ts`. Como o
+ * usuário escolhe o som do alarme, cada som embutido recebe o seu canal,
+ * todos com uso de áudio de ALARME para tocar no volume de despertador.
+ *
+ * `idempotente por construção`: o Android ignora uma nova criação de canal com
+ * o mesmo id (só name/description mudam), então chamar isto a cada sync não
+ * reescreve nada nem perde a escolha de som do usuário no sistema.
+ */
+async function prepararCanaisDeSom(): Promise<void> {
+  if (Platform.OS !== 'android') {
+    return;
+  }
+  // Um canal que falha (export ausente, versão de SDK, validação nativa) não
+  // pode levar o agendamento junto: os triggers são mais importantes que a
+  // configuração do canal, e o alarme ainda toca com o canal que o sistema
+  // tiver. Por isso cada canal é criado independente e o erro é contido.
+  await Promise.all(
+    SONS_PADRAO.map(async (som) => {
+      try {
+        await Notifications.setNotificationChannelAsync(CANAL_DOS_SONS[som.id], {
+          name: `Despertadores · ${som.nome}`,
+          description: `Despertadores com o som "${som.nome}"`,
+          importance: Notifications.AndroidImportance.MAX,
+          // O arquivo precisa estar em `res/raw`, publicado pelo array `sounds`
+          // do plugin em app.json. Nome errado cai no som padrão SEM erro.
+          sound: ARQUIVO_DOS_SONS[som.id],
+          audioAttributes: audioDeAlarme(),
+          vibrationPattern: [0, 400, 250, 400],
+          bypassDnd: true,
+          lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+        });
+      } catch {
+        // Segue: o trigger vai usar este canal de qualquer forma e o Android
+        // cria um canal implícito (sem som de alarme) se ele não existir.
+        // A sonda `verifica-som-do-alarme.cjs` é quem cobra a configuração.
+      }
+    }),
+  );
+}
+
 async function prepararPermissoesECanal(): Promise<boolean> {
   if (Platform.OS === 'web') {
     return false;
   }
 
   if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync(CANAL_ID, {
-      name: 'Despertadores',
-      importance: Notifications.AndroidImportance.MAX,
-      sound: 'default',
-      vibrationPattern: [0, 400, 250, 400],
-      bypassDnd: true,
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
-    });
+    await prepararCanaisDeSom();
   }
 
   const { status: atual } = await Notifications.getPermissionsAsync();
@@ -306,10 +395,18 @@ function conteudoDoAlarme(alarme: Alarme): Notifications.NotificationContentInpu
   return {
     title: `${alarme.horario} · ${alarme.rotulo}`,
     body: corpo,
-    sound: 'default',
+    // R-a: o som ESCOLHIDO no alarme, não 'default'. O usuário abria o seletor,
+    // escolhia 'bipe', e o despertador tocava o toque padrão do sistema — a
+    // escolha era decorativa. `somDoConteudo` devolve `undefined` para áudio
+    // personalizado (arquivo do aparelho não está em res/raw nem no bundle).
+    sound: somDoConteudo(alarme.audio),
     priority: Notifications.AndroidNotificationPriority.MAX,
     sticky: true,
     autoDismiss: false,
+    // Categoria de ALARME: no Android é o que dá ao sistema a dica de que isto
+    // não é um heads-up qualquer (e é o que o `setNotificationCategoryAsync`
+    // registrado em `App.tsx` usa para montar as ações do alarme).
+    categoryIdentifier: CATEGORIA_ALARME,
     // `tipo` é o discriminador que permite ao sync cancelar só triggers de
     // despertador: sem ele, a soneca recém-agendada (que carrega o mesmo
     // `alarmeId`) era cancelada no remonte da lista e o alarme nunca tocava.
@@ -514,6 +611,9 @@ function candidatosDoAlarme(
   }
 
   const dias = Array.from(new Set(alarme.dias_semana));
+  // O canal carrega o SOM (Android 8+) e o uso de áudio de alarme; por isso é
+  // derivado do alarme e não uma constante. Ver `sons.ts`.
+  const canal = canalDoAudio(alarme.audio);
 
   if (dias.length === 0) {
     const quando = proximaDataUnica(alarme.horario, referencia);
@@ -524,7 +624,7 @@ function candidatosDoAlarme(
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
           date: quando,
-          channelId: CANAL_ID,
+          channelId: canal,
           delivery: entrega,
         },
       },
@@ -540,7 +640,7 @@ function candidatosDoAlarme(
         weekday: WEEKDAY_MAP[dia],
         hour,
         minute,
-        channelId: CANAL_ID,
+        channelId: canal,
         delivery: entrega,
       } as Notifications.NotificationTriggerInput,
     }))
@@ -690,7 +790,7 @@ export async function reagendarAlarmeUnico(alarme: Alarme): Promise<void> {
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.DATE,
       date: proximaDataUnica(alarme.horario),
-      channelId: CANAL_ID,
+      channelId: canalDoAudio(alarme.audio),
       delivery: entrega,
     },
   });
@@ -754,16 +854,20 @@ export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promi
         content: {
           title: `Soneca · ${alarme.rotulo}`,
           body: 'Hora de acordar e resolver seus desafios',
-          sound: 'default',
+          // A soneca é o MESMO despertador, minutos depois: se ela tocasse o
+          // som padrão enquanto o alarme toca 'bipe', o usuário ouviria um som
+          // diferente do que escolheu justamente na hora em que está com sono.
+          sound: somDoConteudo(alarme.audio),
           priority: Notifications.AndroidNotificationPriority.MAX,
           sticky: true,
           autoDismiss: false,
+          categoryIdentifier: CATEGORIA_ALARME,
           data: { alarmeId: alarme.id, tipo: TIPO_SONECA },
         },
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
           date: quando,
-          channelId: CANAL_ID,
+          channelId: canalDoAudio(alarme.audio),
           delivery: entrega,
         },
       });

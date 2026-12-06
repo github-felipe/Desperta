@@ -19,6 +19,8 @@ if (!alvo) {
 // ---------- mocks ----------
 const armazem = new Map();
 const AGENDADAS = new Map(); // id -> {content, trigger}
+/** Canais criados: id -> configuração (para medir R-a/R-b). */
+const canais = new Map();
 let seqId = 0;
 const log = [];
 let exactAlarm = 'granted';
@@ -36,12 +38,27 @@ const Notifications = {
   AndroidImportance: { MAX: 'max' },
   AndroidNotificationPriority: { MAX: 'max' },
   AndroidNotificationVisibility: { PUBLIC: 'public' },
+  // Enums de áudio do canal: existem em tempo de execução no pacote real
+  // (`NotificationChannelManager.types.js`), então o mock precisa tê-los —
+  // `audioAttributes: { usage: ALARM }` é o que faz o som tocar no volume de
+  // despertador, e sem o enum o canal cairia no volume de notificação.
+  AndroidAudioUsage: {
+    UNKNOWN: 0, MEDIA: 1, VOICE_COMMUNICATION: 2, VOICE_COMMUNICATION_SIGNALLING: 3,
+    ALARM: 4, NOTIFICATION: 5, NOTIFICATION_RINGTONE: 6,
+    NOTIFICATION_COMMUNICATION_REQUEST: 7, NOTIFICATION_COMMUNICATION_INSTANT: 8,
+    NOTIFICATION_COMMUNICATION_DELAYED: 9, NOTIFICATION_EVENT: 10,
+    ASSISTANCE_ACCESSIBILITY: 11, ASSISTANCE_NAVIGATION_GUIDANCE: 12,
+    ASSISTANCE_SONIFICATION: 13, GAME: 14,
+  },
+  AndroidAudioContentType: { UNKNOWN: 0, SPEECH: 1, MUSIC: 2, MOVIE: 3, SONIFICATION: 4 },
   SchedulableTriggerInputTypes: {
     CALENDAR: 'calendar', DAILY: 'daily', WEEKLY: 'weekly',
     MONTHLY: 'monthly', YEARLY: 'yearly', DATE: 'date', TIME_INTERVAL: 'timeInterval',
   },
   setNotificationHandler() {},
-  async setNotificationChannelAsync() {},
+  async setNotificationChannelAsync(id, cfg) {
+    canais.set(id, { id, ...cfg });
+  },
   async getPermissionsAsync() { return { status: 'granted' }; },
   async requestPermissionsAsync() { return { status: 'granted' }; },
   async getExactAlarmPermissionsAsync() { return { status: exactAlarm }; },
@@ -123,6 +140,7 @@ function alarme(over) {
 function reset() {
   armazem.clear();
   AGENDADAS.clear();
+  canais.clear();
   log.length = 0;
   seqId = 0;
 }

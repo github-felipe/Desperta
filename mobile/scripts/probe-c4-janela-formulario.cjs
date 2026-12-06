@@ -52,12 +52,16 @@ const Notifications = {
   AndroidImportance: { MAX: 'max' },
   AndroidNotificationPriority: { MAX: 'max' },
   AndroidNotificationVisibility: { PUBLIC: 'public' },
+  // Enums de áudio do canal (tempo de execução no pacote real).
+  AndroidAudioUsage: { UNKNOWN: 0, MEDIA: 1, ALARM: 4, NOTIFICATION: 5 },
+  AndroidAudioContentType: { UNKNOWN: 0, SONIFICATION: 4 },
   SchedulableTriggerInputTypes: {
     CALENDAR: 'calendar', DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly',
     YEARLY: 'yearly', DATE: 'date', TIME_INTERVAL: 'timeInterval',
   },
   setNotificationHandler: SemEfeito,
   setNotificationChannelAsync: async () => {},
+  setNotificationCategoryAsync: async () => ({ identifier: 'x', actions: [] }),
   getPermissionsAsync: async () => ({ status: 'granted' }),
   requestPermissionsAsync: async () => ({ status: 'granted' }),
   getExactAlarmPermissionsAsync: async () => ({ status: 'granted', granted: true }),
@@ -139,6 +143,11 @@ registrar('@m:sac', {
 registrar('@m:audio', {
   setAudioModeAsync: async () => {},
   useAudioPlayer: () => ({ play: SemEfeito, pause: SemEfeito, seekTo: SemEfeito, remove: SemEfeito, loop: false, volume: 1 }),
+  // Player imperativo: o som do disparo nasce em `servicos/alarmeSonoro`, fora
+  // de componente, então não há hook para ele.
+  createAudioPlayer: () => ({
+    play: SemEfeito, pause: SemEfeito, seekTo: SemEfeito, remove: SemEfeito, loop: false, volume: 1,
+  }),
 });
 registrar('@m:haptics', {
   notificationAsync: async () => {},

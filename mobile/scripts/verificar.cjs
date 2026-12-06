@@ -42,6 +42,11 @@ let ok = true;
 ok = rodar('Compilando TypeScript das camadas de lógica', 'npx', [
   'tsc',
   'src/servicos/agendaLocal.ts',
+  // `alarmeSonoro.ts` + `sons.ts` entram no build: a sonda do despertador
+  // (`verifica-som-do-alarme.cjs`) precisa do dono do som e do catálogo de
+  // arquivos para medir "o som escolhido toca no disparo".
+  'src/servicos/alarmeSonoro.ts',
+  'src/servicos/sons.ts',
   'src/servicos/armazenamento.ts',
   'src/servicos/alarmesLocal.ts',
   'src/servicos/repositorioAlarmes.ts',
@@ -122,6 +127,15 @@ if (buildOk) {
     'scripts/probe-frame1.cjs', buildApp,
   ]) && ok;
 
+  // 3d-bis. DESPERTADOR de verdade (card B1-B): o som ESCOLHIDO chega ao
+  //     trigger, o canal toca no volume de alarme, e o som contínuo nasce no
+  //     disparo — sem toque na tela. Medido POR COMPORTAMENTO: a sonda da QA
+  //     mede por regex e dá FALHA em código correto (ver o cabeçalho de
+  //     `scripts/verifica-som-do-alarme.cjs`).
+  ok = rodar('Despertador: som escolhido, canal de alarme e loop no disparo', 'node', [
+    'scripts/verifica-som-do-alarme.cjs', saida, buildApp,
+  ]) && ok;
+
   // 3e. O rótulo do sheet no relogin, lido no RENDER (card F9). O harness mede
   //     `contarPendentesPara`, e essa função sempre deu a resposta certa — o
   //     defeito estava uma camada acima, no componente que escolhia a contagem.
@@ -178,6 +192,12 @@ if (buildDesafioOk) {
 
 // 4. Contraste do tema (WCAG 1.4.3 / 1.4.11), nos dois temas.
 ok = rodar('Contraste do tema', 'node', ['scripts/verifica-contraste.mjs']) && ok;
+
+// 4b. O som ESCOLHIDO tem de existir como arquivo no aparelho. `SoundResolver`
+//     cai para o som padrão do sistema SEM erro quando o nome não está em
+//     res/raw, então um app.json sem o array `sounds` deixa o "som do alarme"
+//     correto no código e mudo no aparelho. Prova por prebuild real.
+ok = rodar('Som do alarme publicado em res/raw', 'node', ['scripts/verifica-som-em-raw.cjs']) && ok;
 
 // 5. Permissões Android: confere o que o app.json realmente injeta.
 //    `expo config --type introspect` não faz o merge de manifesto das
