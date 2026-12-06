@@ -7,7 +7,10 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSAlarmKitUsageDescription": "O Desperta agenda o alarme que você criou para tocar na hora certa, mesmo com o modo silencioso ou o Foco ligados."
+      }
     },
     "android": {
       "adaptiveIcon": {

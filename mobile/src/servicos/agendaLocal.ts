@@ -4,10 +4,19 @@ import { Platform } from 'react-native';
 import { Alarme, DiaSemana } from '../tipos';
 import { proximoDisparo } from '../utils/formatar';
 import {
+  agendarNoNativo,
+  cancelarNoNativo,
+  cancelarTudoNoNativo,
+  donoDoAgendamento,
+  prepararCanais,
+} from './despertadorNativo';
+import {
   ARQUIVO_DOS_SONS,
   CANAL_DOS_SONS,
   canalDoAudio,
+  normalizarAudio,
   somDoConteudo,
+  somDoConteudoIOS,
   SONS_PADRAO,
 } from './sons';
 
@@ -244,11 +253,22 @@ async function cancelarIds(ids: string[]): Promise<void> {
 }
 
 /**
- * Cria (uma vez) os canais de notificação dos sons embutidos.
+ * Cria (uma vez) os canais de notificação dos sons.
  *
  * Android 8+ só aceita `content.sound` por CANAL — ver `sons.ts`. Como o
- * usuário escolhe o som do alarme, cada som embutido recebe o seu canal,
- * todos com uso de áudio de ALARME para tocar no volume de despertador.
+ * usuário escolhe o som do alarme, cada som recebe o seu canal, todos com uso
+ * de áudio de ALARME para tocar no volume de despertador.
+ *
+ * **O canal do som do sistema não pode nascer aqui.** O `expo-notifications` só
+ * sabe transformar nome de arquivo em `android.resource://…/raw/<nome>`; para
+ * qualquer outra string ele devolve `DEFAULT_NOTIFICATION_URI` **sem erro**.
+ * A URI simbólica do alarme do aparelho (`content://settings/system/alarm_alert`)
+ * e o `setSound(uri, AudioAttributes(USAGE_ALARM, …))` só existem no módulo
+ * nativo — daí a primeira tentativa ser `prepararCanais`.
+ *
+ * O caminho antigo continua como degradação (build sem o módulo): os canais `-v3`
+ * são criados pelo expo-notifications com o arquivo de `res/raw`, e o som do
+ * sistema cai no toque embutido em vez de ficar mudo.
  *
  * `idempotente por construção`: o Android ignora uma nova criação de canal com
  * o mesmo id (só name/description mudam), então chamar isto a cada sync não
@@ -258,6 +278,17 @@ async function prepararCanaisDeSom(): Promise<void> {
   if (Platform.OS !== 'android') {
     return;
   }
+
+  // Caminho preferido: módulo nativo, com a URI simbólica do alarme do aparelho.
+  const canais = SONS_PADRAO.map((som) => ({
+    id: CANAL_DOS_SONS[som.id],
+    nome: `Despertadores · ${som.nome}`,
+    som: som.arquivo === null ? ('sistema' as const) : som.arquivo,
+  }));
+  if (await prepararCanais(canais)) {
+    return;
+  }
+
   // Um canal que falha (export ausente, versão de SDK, validação nativa) não
   // pode levar o agendamento junto: os triggers são mais importantes que a
   // configuração do canal, e o alarme ainda toca com o canal que o sistema
@@ -271,7 +302,10 @@ async function prepararCanaisDeSom(): Promise<void> {
           importance: Notifications.AndroidImportance.MAX,
           // O arquivo precisa estar em `res/raw`, publicado pelo array `sounds`
           // do plugin em app.json. Nome errado cai no som padrão SEM erro.
-          sound: ARQUIVO_DOS_SONS[som.id],
+          // `system_alarm` não tem arquivo: degrada para o toque embutido —
+          // audível, e a UI sabe (via `capacidades()`) que o alarme do aparelho
+          // não está disponível neste build.
+          sound: som.arquivo ?? ARQUIVO_DOS_SONS.padrao,
           audioAttributes: audioDeAlarme(),
           vibrationPattern: [0, 400, 250, 400],
           bypassDnd: true,
@@ -399,7 +433,15 @@ function conteudoDoAlarme(alarme: Alarme): Notifications.NotificationContentInpu
     // escolhia 'bipe', e o despertador tocava o toque padrão do sistema — a
     // escolha era decorativa. `somDoConteudo` devolve `undefined` para áudio
     // personalizado (arquivo do aparelho não está em res/raw nem no bundle).
-    sound: somDoConteudo(alarme.audio),
+    //
+    // **iOS tem uma razão a mais para não ser o mesmo valor:** lá não existe
+    // URI de alarme do sistema, então `system_alarm` precisa cair no toque do
+    // bundle — o único som que o `UNNotificationSound` aceita. No Android 8+
+    // este campo é ignorado mesmo (quem manda é o canal).
+    sound:
+      Platform.OS === 'ios'
+        ? somDoConteudoIOS(alarme.audio)
+        : somDoConteudo(alarme.audio),
     priority: Notifications.AndroidNotificationPriority.MAX,
     sticky: true,
     autoDismiss: false,
@@ -647,6 +689,131 @@ function candidatosDoAlarme(
     .sort((a, b) => a.quando.getTime() - b.quando.getTime());
 }
 
+/** Id nativo da soneca de um alarme (separado do id do alarme, para o cancelar não confundir). */
+export function idDaSonecaNativa(alarmeId: string): string {
+  return `soneca:${alarmeId}`;
+}
+
+/**
+ * Tipo de som a mandar ao nativo.
+ *
+ * `sistema` não tem arquivo de propósito: quem toca é o alarme do aparelho,
+ * resolvido pelo SO no disparo. Guardar a URI no banco (ou no registro nativo)
+ * congelaria o som de HOJE — o usuário troca o alarme do celular e o nosso
+ * despertador continua tocando o antigo, sem ter como consertar.
+ */
+function somParaNativo(audio: string): {
+  somTipo: 'sistema' | 'embutido' | 'arquivo';
+  somValor: string | null;
+} {
+  const canonico = normalizarAudio(audio);
+  if (canonico === 'system_alarm') {
+    return { somTipo: 'sistema', somValor: null };
+  }
+  const embutido = ARQUIVO_DOS_SONS[canonico];
+  if (embutido) {
+    return { somTipo: 'embutido', somValor: embutido };
+  }
+  // `content://`, `file://`, `http…`: arquivo do usuário. O nativo toca por
+  // MediaPlayer e cai no alarme do aparelho se a URI morreu — o canal nunca
+  // recebe esta URI (é perecível, e canal é imutável).
+  return { somTipo: 'arquivo', somValor: audio };
+}
+
+/**
+ * Sincroniza pelo DONO NATIVO (Android sempre; iOS 26+ com AlarmKit).
+ *
+ * Cada alarme ativo vira UM agendamento nativo (`setAlarmClock` no Android,
+ * `AlarmKit` no iOS), e o próprio nativo cuida da recorrência: o receiver se
+ * re-arma para a próxima ocorrência depois de tocar. Isso também elimina o
+ * orçamento de 56 triggers do iOS para os alarmes nativos — um alarme semanal é
+ * um registro, não sete.
+ *
+ * **A soneca continua no caminho de notificação**, de propósito: ela é um toque
+ * curto pedido de dentro da tela (o app está vivo, o listener de recebimento
+ * roda e o loop do `expo-audio` começa). Levá-la para o `AlarmManager` daria um
+ * alarme de sistema para "daqui a 5 minutos", e um alarme de sistema com o
+ * `setAlarmClock` aparece no ícone de despertador do aparelho — o usuário
+ * acharia que criou um alarme novo.
+ *
+ * Um alarme que falha no nativo NÃO cai para notificação: seria um segundo toque
+ * para o mesmo alarme. Ele entra em `alarmesIncompletos` e a tela avisa — falha
+ * visível, não silêncio.
+ */
+async function sincronizarNoNativo(
+  alarmes: Alarme[],
+  resultado: ResultadoAgenda,
+  registroAnterior: Registro,
+): Promise<ResultadoAgenda> {
+  const sonecas: RegistroPorAlarme = { ...registroAnterior.sonecas };
+  const porId = new Map(alarmes.map((a) => [a.id, a]));
+
+  const ativos = alarmes.filter((a) => a.ativo && !a.excluido);
+  const idsAtivos = new Set(ativos.map((a) => a.id));
+
+  let agendados = 0;
+  const falharam: string[] = [];
+
+  for (const alarme of ativos) {
+    const { somTipo, somValor } = somParaNativo(alarme.audio);
+    const ok = await agendarNoNativo({
+      alarmeId: alarme.id,
+      horario: alarme.horario,
+      dias: [...alarme.dias_semana],
+      canalId: canalDoAudio(alarme.audio),
+      somTipo,
+      somValor,
+      titulo: `${alarme.horario} · ${alarme.rotulo}`,
+      corpo:
+        alarme.desafios.length > 0
+          ? 'Toque para resolver os desafios e desligar'
+          : 'Toque para desligar o despertador',
+      criarCanal: true,
+      nomeCanal: `Despertadores · ${alarme.rotulo}`,
+    });
+    if (ok) {
+      agendados += 1;
+    } else {
+      falharam.push(alarme.id);
+    }
+  }
+
+  // Cancela no nativo quem saiu da lista (desligado, excluído ou apagado na API).
+  // DEPOIS de agendar: cancelar antes deixaria o alarme de amanhã sem trigger
+  // nenhum se o agendamento novo falhasse no meio.
+  for (const id of Object.keys(registroAnterior.alarmes)) {
+    if (!idsAtivos.has(id)) {
+      await cancelarNoNativo(id);
+    }
+  }
+
+  // Sonecas de alarmes que deixaram de existir morrem junto (mesma política do
+  // caminho antigo: só o alarme excluído leva a soneca dele).
+  for (const [alarmeId, ids] of Object.entries(sonecas)) {
+    if (!porId.has(alarmeId)) {
+      await cancelarIds(ids);
+      delete sonecas[alarmeId];
+    }
+  }
+
+  // O registro local passa a ser "quais alarmes estão no nativo" — ids de
+  // notificação não existem mais para eles. A soneca continua guardando os ids
+  // de notificação dela.
+  const registro: RegistroPorAlarme = {};
+  for (const alarme of ativos) {
+    if (!falharam.includes(alarme.id)) {
+      registro[alarme.id] = [];
+    }
+  }
+  await gravarRegistro({ alarmes: registro, sonecas });
+
+  resultado.agendados = agendados;
+  resultado.falhas = falharam.length;
+  resultado.cortados = 0;
+  resultado.alarmesIncompletos = falharam;
+  return resultado;
+}
+
 /**
  * Reagenda todas as notificações locais a partir dos alarmes ativos vindos da API.
  *
@@ -655,6 +822,13 @@ function candidatosDoAlarme(
  * `data.tipo === 'alarme'` entra no conjunto de "antigos". A soneca, que carrega
  * `alarmeId` mas tem `tipo: 'soneca'`, fica viva — antes ela era cancelada pelo
  * sync que rodava logo após o toque em "Soneca" e o despertador nunca voltava.
+ *
+ * **Um dono por plataforma.** Com o módulo nativo no binário (Android sempre;
+ * iOS 26+ com AlarmKit), quem agenda é ele — `AlarmManager.setAlarmClock` +
+ * serviço `mediaPlayback` no Android, `AlarmManager` do AlarmKit no iOS. O JS
+ * NÃO agenda a notificação do mesmo alarme: seriam dois toques sobrepostos, cada
+ * um com o seu cancelamento, e o segundo impossível de parar. Sem o módulo
+ * (Expo Go, APK antigo, iOS ≤ 25) o caminho antigo continua inteiro.
  */
 export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<ResultadoAgenda> {
   if (Platform.OS === 'web') {
@@ -675,6 +849,10 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<Resulta
   }
 
   const registroAnterior = await lerRegistro();
+
+  if (donoDoAgendamento() === 'nativo') {
+    return sincronizarNoNativo(alarmes, resultado, registroAnterior);
+  }
 
   // Anfra de triggers de alarme: registro local + o que o sistema reporta.
   // A varredura cobre registro perdido/regenerado; sonecas ficam de fora.
@@ -778,6 +956,28 @@ export async function reagendarAlarmeUnico(alarme: Alarme): Promise<void> {
   }
   const permitido = await prepararPermissoesECanal();
   if (!permitido) {
+    return;
+  }
+
+  // Com o dono nativo, reagendar é agendar de novo: o receiver apaga o registro
+  // de ocorrência única ao disparar (o alarme "tocou e morreu"), e cabe ao app
+  // recriá-lo. Idempotente: `agendar` sobrescreve o id no `AlarmManager`.
+  if (donoDoAgendamento() === 'nativo') {
+    const { somTipo, somValor } = somParaNativo(alarme.audio);
+    await agendarNoNativo({
+      alarmeId: alarme.id,
+      horario: alarme.horario,
+      dias: [],
+      canalId: canalDoAudio(alarme.audio),
+      somTipo,
+      somValor,
+      titulo: `${alarme.horario} · ${alarme.rotulo}`,
+      corpo:
+        alarme.desafios.length > 0
+          ? 'Toque para resolver os desafios e desligar'
+          : 'Toque para desligar o despertador',
+      criarCanal: false,
+    });
     return;
   }
 
@@ -932,6 +1132,10 @@ export async function cancelarTodaAgendaLocal(): Promise<void> {
   if (Platform.OS === 'web') {
     return;
   }
+  // Os dois caminhos, sempre: o registro pode ter sobrado de um build anterior
+  // (o usuário atualizou o app), e um alarme órfão no `AlarmManager`/`AlarmKit`
+  // tocaria sem nada na lista para desligá-lo.
+  await cancelarTudoNoNativo();
   const registro = await lerRegistro();
   await cancelarIds([
     ...Object.values(registro.alarmes).flat(),

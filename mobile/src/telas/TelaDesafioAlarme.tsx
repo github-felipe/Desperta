@@ -20,6 +20,7 @@ import { Botao } from '../componentes/Botao';
 import { gerarQuestao, Questao } from '../desafios/gerador';
 import { agendarSonecaLocal, cancelarSonecasDoAlarme, limparNotificacaoDoAlarme } from '../servicos/agendaLocal';
 import { iniciarSomDoAlarme, pararSomDoAlarme } from '../servicos/alarmeSonoro';
+import { donoDoAgendamento } from '../servicos/despertadorNativo';
 import { lerSonecasUsadas, limparSonecas, registrarSonecaUsada } from '../servicos/armazenamento';
 import { ALVO, FATOR_REFLOW, raio, TETO_DISPLAY, tipografia, useTema } from '../tema';
 import { Alarme, DesafioConfig } from '../tipos';
@@ -112,7 +113,10 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
    * porque quem o criou foi outro módulo.
    */
   useEffect(() => {
-    iniciarSomDoAlarme(alarme.audio).catch(() => {});
+    // Com o dono nativo (serviço `mediaPlayback` no Android, `AlarmKit` no iOS
+    // 26+), o som JÁ está tocando fora do JS. Criar um player aqui daria dois
+    // toques sobre o mesmo alarme, e o "Desligar" só calaria um deles.
+    iniciarSomDoAlarme(alarme.audio, donoDoAgendamento() === 'nativo').catch(() => {});
     return () => {
       pararSomDoAlarme();
     };

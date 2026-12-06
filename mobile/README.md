@@ -68,6 +68,7 @@ src/
 ├── tipos.ts         # contratos compartilhados com a API
 └── tema.ts          # tokens de cor dos temas claro e escuro
 scripts/             # verificação sem device
+modules/             # módulo nativo local (som-do-sistema): despertador de verdade
 app.json             # plugins do Expo e permissões Android
 ```
 
@@ -178,7 +179,7 @@ trigger**.
 
 ```bash
 npm run typecheck   # tsc --noEmit, modo strict
-npm run verificar   # gerador + agenda/sonecas + contraste + permissões Android
+npm run verificar   # gerador + agenda/sonecas + módulo nativo + contraste + permissões
 npx expo-doctor     # dependências e configuração do Expo
 ```
 
@@ -195,6 +196,42 @@ exigidas tem **controle negativo próprio**
 (`scripts/controle-negativo-manifesto.cjs`): remove a permissão do introspect
 real e exige que o verificador falhe — sem isso, uma lista que perdeu uma
 permissão continuaria verde para sempre.
+
+## O módulo nativo do despertador
+
+`modules/som-do-sistema` é um módulo **local** do `expo-modules-core` — o
+mecanismo oficial de extensão do Expo, não uma saída pela API crua do SO. Ele
+existe porque três requisitos de despertador não têm como ser atendidos pelo
+`expo-notifications@58`, e não é questão de configuração: `setFullScreenIntent`
+e `CATEGORY_ALARM` não existem no builder da lib (`grep -ri fullscreen` → 0), e
+som em loop com o app morto exige processo nativo. A decisão inteira, com os
+cinco motivos medidos para **não** usar `@notifee/react-native`, está em
+[docs/adr-001-despertador-modulo-local.md](docs/adr-001-despertador-modulo-local.md).
+
+Três coisas que o módulo entrega e que o JS não alcança:
+
+1. **Tela cheia no disparo** — `setFullScreenIntent` + `CATEGORY_ALARM`,
+   consultando `canUseFullScreenIntent()` antes (Android 14+ pode negar).
+2. **Som contínuo com o app morto** — `BroadcastReceiver` → `Service`
+   `mediaPlayback` com `MediaPlayer` em loop e `USAGE_ALARM`.
+3. **Som de alarme DO APARELHO** — `RingtoneManager.getDefaultUri(TYPE_ALARM)`,
+   a URI **simbólica** (`content://settings/system/alarm_alert`), resolvida pelo
+   SO na hora de tocar. A "actual" congelaria o toque de hoje.
+
+`src/servicos/despertadorNativo.ts` é a fronteira: carrega o módulo com
+`requireOptionalNativeModule` (num build sem ele — Expo Go, APK antigo — o pior
+caso é `null`, não um import quebrado) e decide **um dono por plataforma**. Com
+o módulo no binário, quem agenda é o `AlarmManager`; o JS não agenda a
+notificação do mesmo alarme, senão o usuário ouve dois toques sobrepostos e o
+segundo é impossível de parar.
+
+O gate do módulo tem duas partes e uma prova de que morde:
+
+```bash
+bash scripts/compila-modulo-nativo.sh   # compila o Kotlin SEM Gradle (esta máquina não roda Gradle: 7 GB, OOM-kill duplo)
+node scripts/verifica-despertador-nativo.cjs   # lê o fonte e cobra cada requisito
+node scripts/controle-negativo-modulo.cjs      # muta o módulo numa cópia e exige que o gate fique vermelho
+```
 
 O que **não** é coberto e exige device: áudio em modo silencioso/segundo plano,
 notificação com o app morto, Doze real e `alarmClock` de ponta a ponta. E o
