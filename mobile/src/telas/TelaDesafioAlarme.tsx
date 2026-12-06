@@ -24,7 +24,7 @@ import { lerSonecasUsadas, limparSonecas, registrarSonecaUsada } from '../servic
 import { resolverFonteAudio } from '../servicos/sons';
 import { ALVO, FATOR_REFLOW, raio, TETO_DISPLAY, tipografia, useTema } from '../tema';
 import { Alarme, DesafioConfig } from '../tipos';
-import { inverterSinal, normalizarEntradaNumerica, paraNumero } from '../utils/numero';
+import { inverterSinal, normalizarEntradaNumerica, paraNumero, temSeparadorDecimal } from '../utils/numero';
 
 /**
  * Piso do encolhimento automático do horário central: com o teto de 1,4 a
@@ -33,6 +33,9 @@ import { inverterSinal, normalizarEntradaNumerica, paraNumero } from '../utils/n
  * maior texto da tela.
  */
 const MINIMO_HORARIO = 0.7;
+
+/** Mensagem própria do B2: o campo recusa fração, e o usuário precisa saber. */
+const AVISO_INTEIRO = 'Esta resposta é um número inteiro. Digite só os dígitos.';
 
 interface TelaDesafioAlarmeProps {
   alarme: Alarme;
@@ -61,11 +64,25 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
     fila.length > 0 ? gerarQuestao(fila[0]) : null,
   );
   const [respostaTexto, setRespostaTexto] = useState('');
+  /**
+   * O que o usuário tentou digitar, cru. `respostaTexto` é o valor filtrado
+   * exibido; a vírgula não sobrevive a ele, então o motivo do erro precisa do
+   * texto original — sem isso o app só sabe dizer "Resposta incorreta".
+   */
+  const [textoBruto, setTextoBruto] = useState('');
   const [sonecasRestantes, setSonecasRestantes] = useState(alarme.limite_sonecas);
   const [mensagemErro, setMensagemErro] = useState('');
   const [concluido, setConcluido] = useState(false);
   const [sonecasCarregadas, setSonecasCarregadas] = useState(false);
   const entradaResposta = useRef<TextInputInstance | null>(null);
+
+  /**
+   * O gerador só produz resposta inteira (medido: 216 000 questões, 0
+   * fracionárias). `Number.isInteger` é a condição real, não uma cópia da
+   * intenção: se algum dia um tipo passar a dividir, o campo volta a aceitar
+   * decimal sozinho, sem ninguém lembrar deste arquivo.
+   */
+  const aceitaDecimal = questao ? !Number.isInteger(questao.resposta) : false;
 
   const player = useAudioPlayer(resolverFonteAudio(alarme.audio));
 
@@ -174,6 +191,24 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
 
   async function verificarResposta() {
     if (!questao) return;
+
+    // O filtro recusa a vírgula cortando a cauda (`1,5` -> `1`), mas aceitar por
+    // aí premiaria um número que o usuário não digitou. A tentativa é devolvida
+    // como erro com o motivo — e não como "Resposta incorreta", que é a queixa
+    // exata do usuário do B2. Antes do teste de valor nulo para que uma entrada
+    // só com vírgula também receba o motivo certo.
+    if (!aceitaDecimal && temSeparadorDecimal(textoBruto)) {
+      mostrarErro(AVISO_INTEIRO);
+      // O campo exibe `1` para quem digitou `1,5`; deixá-lo assim criaria um
+      // laço (o valor na tela não é submetível e o usuário não vê por quê).
+      // Limpar devolve o campo ao estado honesto: nada digitado, e o motivo na
+      // mensagem.
+      setRespostaTexto('');
+      setTextoBruto('');
+      entradaResposta.current?.focus();
+      return;
+    }
+
     const valor = paraNumero(respostaTexto);
     if (valor === null) {
       mostrarErro(
@@ -193,6 +228,7 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
       }
       setMensagemErro('');
       setRespostaTexto('');
+      setTextoBruto('');
 
       if (indice + 1 >= fila.length) {
         pararSomEFinalizar();
@@ -356,7 +392,20 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
         <View style={styles.linhaResposta}>
           {questao.aceitaNegativo ? (
             <Pressable
-              onPress={() => setRespostaTexto((atual) => inverterSinal(atual))}
+              onPress={() => {
+                // O ± edita o valor que ESTÁ na tela, então `textoBruto` (a
+                // última digitação crua) precisa acompanhar: deixá-lo para trás
+                // faz quem digita `15,0`, toca ± e responde levar o aviso de
+                // inteiro por um texto que já não existe em lugar nenhum.
+                const invertido = inverterSinal(respostaTexto);
+                setRespostaTexto(invertido);
+                setTextoBruto(invertido);
+                // Mesma razão do `onChangeText`: o aviso é sobre a tentativa
+                // anterior, e o campo acabou de mudar.
+                if (mensagemErro === AVISO_INTEIRO) {
+                  setMensagemErro('');
+                }
+              }}
               accessibilityRole="button"
               accessibilityLabel="Trocar o sinal da resposta"
               style={({ pressed }) => [
@@ -371,11 +420,39 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
           <TextInput
             ref={entradaResposta}
             value={respostaTexto}
-            onChangeText={(texto) => setRespostaTexto(normalizarEntradaNumerica(texto))}
+            onChangeText={(texto) => {
+              setTextoBruto(texto);
+              setRespostaTexto(normalizarEntradaNumerica(texto, { inteiro: !aceitaDecimal }));
+
+              // O aviso nasce AQUI, e não só no submit: no aparelho chega um
+              // `onChangeText` por tecla, e a vírgula que o campo descartou não
+              // existe mais no valor controlado — esperar pelo "Responder"
+              // deixaria o usuário digitando às cegas. Sai quando a digitação
+              // deixa de ter separador (o campo já mostra só dígitos) e não
+              // incondicionalmente a cada tecla: quem digitou `1,5` e apertou
+              // backspace até `1` vê o motivo desaparecer junto com a tentativa.
+              if (!aceitaDecimal) {
+                if (temSeparadorDecimal(texto)) {
+                  // Só anuncia quando o motivo MUDA: o teclado entrega uma
+                  // chamada por tecla, e repetir o anúncio interromperia a
+                  // digitação de quem usa leitor de tela.
+                  if (mensagemErro !== AVISO_INTEIRO) mostrarErro(AVISO_INTEIRO);
+                } else if (mensagemErro === AVISO_INTEIRO) {
+                  setMensagemErro('');
+                }
+              }
+            }}
             placeholder="Resposta"
             placeholderTextColor={tema.textoSecundario}
             // No Android o teclado `numeric` não tem tecla de sinal; o teclado
             // padrão tem. Questões sem negativos continuam no number-pad.
+            //
+            // `number-pad` (Android: `TYPE_CLASS_NUMBER` puro, sem
+            // `TYPE_NUMBER_FLAG_DECIMAL`) é o teclado inteiro do card B2-A: a
+            // tecla de vírgula não existe. Já as questões que aceitam negativo
+            // precisam do `default` — não há teclado com sinal E sem decimal —,
+            // e é por isso que o filtro em `onChangeText` continua sendo a
+            // garantia, e não o teclado.
             keyboardType={questao.aceitaNegativo ? 'default' : 'number-pad'}
             autoCorrect={false}
             autoCapitalize="none"
@@ -384,6 +461,7 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
                 ? 'Sua resposta. Para negativa, use o botão de sinal.'
                 : 'Sua resposta'
             }
+            accessibilityHint={aceitaDecimal ? undefined : 'A resposta é um número inteiro'}
             returnKeyType="done"
             onSubmitEditing={verificarResposta}
             autoFocus
