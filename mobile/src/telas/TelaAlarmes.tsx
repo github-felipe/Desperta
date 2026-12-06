@@ -229,6 +229,13 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
 
   const proximo = proximoAlarme(alarmes);
   const erroSemDados = Boolean(erro) && alarmes.length === 0;
+  // Regra de coexistência do card 4: R3 e R6 não empilham. R6 é falha
+  // consumada; R3 é degradação reversível com ação — quando os dois estão
+  // ativos, R3 desce para uma linha discreta em vez de duas caixas iguais.
+  const agendaComProblema = Boolean(
+    agenda && agenda.suportado && (agenda.falhas > 0 || agenda.cortados > 0),
+  );
+  const exatoDegradado = alarmeExato === 'negado' || alarmeExato === 'desconhecido';
 
   function renderItem(item: Alarme, index: number) {
     const meta = metaDoAlarme(item);
@@ -348,8 +355,10 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
 
       {/* R3: permissão de alarme exato negada/desconhecida. Estado degradado
           reversível, com ação — não é erro, o texto fica em `texto` e o peso
-          vem do CTA. */}
-      {alarmeExato === 'negado' || alarmeExato === 'desconhecido' ? (
+          vem do CTA. Quando o R6 também está ativo, vira uma linha discreta
+          (regra de coexistência): duas caixas iguais competem e a mais urgente
+          — falha consumada — é a que deve carregar o peso. */}
+      {exatoDegradado && !agendaComProblema ? (
         <View
           accessibilityRole="alert"
           accessibilityLiveRegion="polite"
@@ -390,7 +399,7 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
       {/* R6: falha parcial da agenda. Sem isto o usuário acha que o alarme está
           agendado e ele simplesmente não toca. `assertive`: falha consumada não
           espera a fila de anúncio. */}
-      {agenda && agenda.suportado && (agenda.falhas > 0 || agenda.cortados > 0) ? (
+      {agendaComProblema && agenda ? (
         <View
           accessibilityRole="alert"
           accessibilityLiveRegion="assertive"
@@ -436,6 +445,34 @@ export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps
             </Pressable>
           ) : null}
         </View>
+      ) : null}
+
+      {/* R3 absorvido pelo R6: uma linha discreta, sem caixa própria, com a
+          ação de permissão preservada — a informação não some, só cede o peso
+          visual para a falha consumada. */}
+      {exatoDegradado && agendaComProblema ? (
+        <Pressable
+          onPress={alarmeExato === 'negado' ? permitirAlarmeExato : undefined}
+          disabled={alarmeExato !== 'negado' || pedindoExato}
+          accessibilityRole={alarmeExato === 'negado' ? 'button' : 'text'}
+          accessibilityLabel={
+            alarmeExato === 'negado'
+              ? 'Alarme exato desativado no sistema. Permitir alarmes exatos'
+              : 'Este aparelho não informa se o alarme exato está liberado'
+          }
+          style={[styles.avisoLinha, { paddingHorizontal: 20 }]}
+        >
+          <Text style={[styles.avisoCacheTexto, { color: tema.textoSecundario }]}>
+            {alarmeExato === 'negado'
+              ? 'Alarme exato desativado no sistema — os toques podem atrasar.'
+              : 'Este aparelho não informa se o alarme exato está liberado.'}
+            {alarmeExato === 'negado' ? (
+              <Text style={{ color: tema.acentoTextoPlano, fontWeight: '600' }}>
+                {pedindoExato ? '  Abrindo…' : '  Permitir'}
+              </Text>
+            ) : null}
+          </Text>
+        </Pressable>
       ) : null}
 
       {/* Com dados em cache + falha de rede: a lista continua e o aviso fica
@@ -542,6 +579,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   avisoLink: { fontSize: tipografia.micro, fontWeight: '600' },
+  // Linha única (R3 absorvido pelo R6): alvo de toque, sem caixa.
+  avisoLinha: { minHeight: ALVO, justifyContent: 'center', paddingBottom: 4 },
   lista: { paddingBottom: 32 },
   listaVazia: { flexGrow: 1, justifyContent: 'center' },
   linha: {
