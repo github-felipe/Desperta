@@ -111,12 +111,10 @@ export function SheetSincronizacao({
     setModoCadastro(true);
     setProgresso(null);
     let ativo = true;
-    // Convidado: o rótulo conta o que a conta NOVA vai receber — ou seja,
-    // todos os alarmes do aparelho. Logado: só o que falta naquela conta.
-    const contagem =
-      contaAtual === null
-        ? contarAlarmesLocais()
-        : contarPendentesPara(contaAtual);
+    // Convidado criando a conta NOVA: o rótulo conta o que essa conta vai
+    // receber de FATO — o que ainda não está em NENHUMA conta. Logado:
+    // só o que falta naquela conta.
+    const contagem = contarPendentesPara(contaAtual);
     contagem.then((n) => {
       if (ativo) setQuantosLocais(n);
     });

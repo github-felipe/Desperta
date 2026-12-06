@@ -569,7 +569,7 @@ export function TelaAlarmes({
           <Pressable
             onPress={aoReenviarPendentes}
             accessibilityRole="button"
-            accessibilityLabel="Enviar os alarmes que faltam"
+            accessibilityLabel="Tentar de novo"
             style={styles.alvoSincronizar}
           >
             <Text style={[styles.avisoLink, { color: tema.acentoTextoPlano }]}>
