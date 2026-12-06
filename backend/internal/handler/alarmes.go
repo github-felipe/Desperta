@@ -75,7 +75,16 @@ func (h *AlarmeHandler) Buscar(w http.ResponseWriter, r *http.Request) {
 	escreverJSON(w, http.StatusOK, map[string]any{"data": alarme})
 }
 
-// Criar cadastra um novo despertador vinculado ao usuario do JWT.
+// Criar cadastra um despertador vinculado ao usuario do JWT.
+//
+// A criacao e IDEMPOTENTE POR CONTEUDO: se o usuario ja tem um alarme ativo com
+// a mesma assinatura (horario, rotulo, dias, desafios+opcoes, audio, soneca e
+// limite), o registro existente e devolvido com 200 e o id original — nada e
+// gravado. Conteudo novo responde 201.
+//
+// O 200 no replay nao e detalhe cosmetico: o cliente usa o status para saber se
+// precisa reconciliar o id local com o da conta. O id devolvido e o mesmo da
+// primeira chamada, entao um reenvio pode atualizar o registro local sem medo.
 func (h *AlarmeHandler) Criar(w http.ResponseWriter, r *http.Request) {
 	claims, ok := middleware.ClaimsDoContexto(r.Context())
 	if !ok {
@@ -107,10 +116,11 @@ func (h *AlarmeHandler) Criar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Limite conferido e gravado na mesma operacao do store (CriarAlarmeComLimite):
-	// contar aqui antes de criar era o TOCTOU do bug 01 — duas requisicoes
-	// concorrentes liam 29 e ambas gravavam.
-	if err := h.store.CriarAlarmeComLimite(r.Context(), alarme, limiteAlarmesPorUsuario); err != nil {
+	// Limite conferido, idempotencia por conteudo e gravacao na mesma operacao do
+	// store (CriarAlarmeComLimite): contar aqui antes de criar era o TOCTOU do
+	// bug 01 — duas requisicoes concorrentes liam 29 e ambas gravavam.
+	resultado, err := h.store.CriarAlarmeComLimite(r.Context(), alarme, limiteAlarmesPorUsuario)
+	if err != nil {
 		if errors.Is(err, repository.ErrLimiteAtingido) {
 			escreverErro(w, http.StatusBadRequest, "Limite maximo de 30 despertadores por conta atingido.")
 			return
@@ -119,8 +129,19 @@ func (h *AlarmeHandler) Criar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !resultado.Criado {
+		// Replay de conteudo: 200 com o registro que ja existia. O corpo e o
+		// registro inteiro (nao o payload da requisicao) porque o cliente vai
+		// usa-lo para adotar o id do servidor.
+		escreverJSON(w, http.StatusOK, map[string]any{
+			"data":    resultado.Alarme,
+			"message": "Despertador ja existia com este conteudo.",
+		})
+		return
+	}
+
 	escreverJSON(w, http.StatusCreated, map[string]any{
-		"data":    alarme,
+		"data":    resultado.Alarme,
 		"message": "Despertador criado com sucesso.",
 	})
 }
