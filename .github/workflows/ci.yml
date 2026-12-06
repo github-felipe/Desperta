@@ -151,9 +151,12 @@ jobs:
         # O gate escreve o relatório num diretório temporário; redirecionamos
         # com TMPDIR para o artefato ser coletável quando falha.
         run: |
-          # A maior plataforma instalada — o gate não depende de uma versão
-          # específica, só precisa de um android.jar recente.
-          alvo=$(ls -d "${ANDROID_HOME}"/platforms/android-* 2>/dev/null | sort -V | tail -1)
+          # A maior plataforma ESTÁVEL instalada. `sort -V | tail -1` sozinho
+          # escolhia `android-37.2-beta3` (preview), cujo android.jar exige a
+          # licença de preview que o `sdkmanager --licenses` não concede — o gate
+          # então saía 3 e a etapa era PULADA com o CI "verde". Filtrar os
+          # prerelease antes do sort é o que faz a escolha cair no estável.
+          alvo=$(ls -d "${ANDROID_HOME}"/platforms/android-* 2>/dev/null             | grep -Ev -- '-(beta|alpha|rc|preview)' | sort -V | tail -1)
           export ANDROID_JAR="$alvo/android.jar"
           echo "ANDROID_JAR=$ANDROID_JAR"
           if [ ! -f "$ANDROID_JAR" ]; then
