@@ -25,6 +25,7 @@ const moduloPacote = path.join(
 );
 
 let falhas = 0;
+let pulados = 0;
 function checar(nome, ok, detalhe) {
   console.log(`${ok ? 'OK   ' : 'FALHA'} ${nome}${detalhe ? ' — ' + detalhe : ''}`);
   if (!ok) falhas++;
@@ -89,6 +90,10 @@ function rodarGate(raizFalsa) {
   return { status: r.status, saida: (r.stdout || '') + (r.stderr || '') };
 }
 
+// Quantas mutações a bateria tem. Usado para marcar "tudo pulado" quando o gate
+// não roda, sem quebrar quando alguém adicionar uma mutação nova.
+const mutacoes_total = 3;
+
 const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'desperta-controle-modulo-'));
 try {
   // --- 0. Sanidade: a árvore intacta passa -------------------------------
@@ -96,11 +101,20 @@ try {
   const limpo = path.join(tmpBase, 'limpo');
   copiarModulo(limpo);
   const semMutacao = rodarGate(limpo);
-  checar('árvore intacta: gate termina em 0', semMutacao.status === 0,
-    `exit=${semMutacao.status}`);
-  checar('árvore intacta: 0 símbolo ausente',
-    />>> 0 falha\(s\)/.test(semMutacao.saida),
-    (semMutacao.saida.split('\n').filter((l) => l.includes('FALHA')).join(' | ') || 'sem linha FALHA').slice(0, 200));
+  const gateIndisponivel = semMutacao.status === 3 || /^PULADO:/m.test(semMutacao.saida);
+  if (gateIndisponivel) {
+    // Sem android.jar/kotlinc não há sanidade nem mutação: toda a bateria é
+    // PULADA. Sair 0 seria verde por omissão; sair 1 acusaria defeito
+    // inexistente. O 3 diz exatamente o que aconteceu.
+    console.log('PULADO árvore intacta: o gate não pôde rodar (sem android.jar/kotlinc) — nada foi provado');
+    pulados = mutacoes_total;
+  } else {
+    checar('árvore intacta: gate termina em 0', semMutacao.status === 0,
+      `exit=${semMutacao.status}`);
+    checar('árvore intacta: 0 símbolo ausente',
+      />>> 0 falha\(s\)/.test(semMutacao.saida),
+      (semMutacao.saida.split('\n').filter((l) => l.includes('FALHA')).join(' | ') || 'sem linha FALHA').slice(0, 200));
+  }
 
   // --- Mutações --------------------------------------------------------
   const mutacoes = [
@@ -140,7 +154,16 @@ try {
     fs.writeFileSync(arquivo, depois);
 
     const r = rodarGate(dir);
-    checar(`${mut.nome}: gate SAI != 0`, r.status !== 0, `exit=${r.status}`);
+    // exit 3 = não foi possível provar (falta android.jar/kotlinc). NÃO é
+    // "o gate mordeu": antes, `status !== 0` aceitava o 3 e o controle negativo
+    // aprovava um gate que nunca rodou — o verde por omissão que este arquivo
+    // existe para impedir. Agora o 3 vira PULADO e não conta como prova.
+    if (r.status === 3 || /^PULADO:/m.test(r.saida)) {
+      console.log(`PULADO ${mut.nome}: o gate não pôde rodar (sem android.jar/kotlinc) — não prova nada`);
+      pulados += 1;
+      continue;
+    }
+    checar(`${mut.nome}: gate SAI com 1 (reprovou)`, r.status === 1, `exit=${r.status}`);
     checar(`${mut.nome}: a linha acusada é a do requisito`,
       mut.linhaAcusada.test(r.saida),
       (r.saida.split('\n').filter((l) => l.includes('FALHA')).join(' | ') || 'nenhuma linha FALHA').slice(0, 220));
@@ -151,5 +174,11 @@ try {
   } catch { /* nada a fazer */ }
 }
 
-console.log(`\n>>> ${falhas} falha(s)`);
-process.exit(falhas === 0 ? 0 : 1);
+console.log(`\n>>> ${falhas} falha(s)` + (pulados ? ` — ${pulados} mutação(ões) PULADA(S): o gate não rodou nesta máquina` : ''));
+if (falhas > 0) process.exit(1);
+// Todas as mutações puladas = nenhuma prova. Sair 0 aqui seria verde por omissão.
+if (pulados > 0) {
+  console.log('>>> SEM PROVA: nenhuma mutação exercitou o gate (falta android.jar/kotlinc no cache do Gradle).');
+  process.exit(3);
+}
+process.exit(0);

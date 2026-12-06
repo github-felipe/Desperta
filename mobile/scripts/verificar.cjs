@@ -26,6 +26,11 @@ const path = require('path');
 const raiz = path.resolve(__dirname, '..');
 const saida = fs.mkdtempSync(path.join(os.tmpdir(), 'desperta-verifica-'));
 
+// Etapas puladas de propósito (não rodaram por falta de ambiente/dependência).
+// Ficam separadas das falhas no relatório final: skip visível, nunca verde mudo.
+// Declarado ANTES de `rodar()` porque o corpo dela já empurra para cá.
+const pulados = [];
+
 function rodar(titulo, comando, args, opcoes = {}) {
   process.stdout.write(`\n=== ${titulo} ===\n`);
   try {
@@ -40,15 +45,20 @@ function rodar(titulo, comando, args, opcoes = {}) {
   } catch (e) {
     if (e.stdout) console.log(e.stdout.trim());
     if (e.stderr) console.error(e.stderr.trim());
+    // exit 3 = NÃO FOI POSSÍVEL PROVAR (falta android.jar/kotlinc, por exemplo).
+    // Tratar como falha acusa defeito onde não há; tratar como sucesso seria o
+    // verde por omissão. Vira PULADO explícito, contado no rodapé.
+    if (e.status === 3) {
+      pulados.push(titulo);
+      console.log(`PULADO ${titulo}: dependência ausente (exit 3) — não conta como verde`);
+      return true;
+    }
     console.error(`--- FALHOU: ${titulo}`);
     return false;
   }
 }
 
 let ok = true;
-// Etapas puladas de propósito (não rodaram por falta de ambiente/dependência).
-// Ficam separadas das falhas no relatório final: skip visível, nunca verde mudo.
-const pulados = [];
 
 // 1. Compila os módulos que os harnesses importam. Sem isso eles não rodam —
 //    `node --experimental-strip-types` não resolve os imports sem extensão que

@@ -22,6 +22,16 @@
 # montado e que o manifesto funde. Isso é build nativo — CI/outra máquina.
 #
 # Uso: bash scripts/compila-modulo-nativo.sh [dir-de-saida]
+#
+# CÓDIGOS DE SAÍDA — a distinção é o que separa "não deu para provar" de
+# "provou e reprovou". Quem consome este script (verificar.cjs, o controle
+# negativo, o CI) NÃO pode tratar os dois como a mesma coisa:
+#   0  o módulo compilou e as APIs do requisito estão no bytecode
+#   1  o módulo NÃO compilou, ou uma API do requisito não está no bytecode
+#   3  NÃO FOI POSSÍVEL PROVAR: falta android.jar/kotlinc/artefato no cache.
+#      É "pulado", nunca "verde" — e nunca "reprovado por defeito".
+# O 3 existe porque antes os dois casos saíam como 2 e o controle negativo
+# aprovava um gate que não tinha rodado (defeito encontrado no CI).
 set -uo pipefail
 
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,23 +56,25 @@ pegar() {
   printf '%s' "$achado"
 }
 
+SEM_DEPENDENCIA=3
+
 if [ ! -f "$ANDROID_JAR" ]; then
-  echo "ERRO: android.jar não encontrado em $ANDROID_JAR" >&2
-  echo "      exporte ANDROID_JAR=/caminho/platforms/android-NN/android.jar" >&2
-  exit 2
+  echo "PULADO: android.jar não encontrado em $ANDROID_JAR" >&2
+  echo "        exporte ANDROID_JAR=/caminho/platforms/android-NN/android.jar" >&2
+  exit $SEM_DEPENDENCIA
 fi
 if [ ! -d "$MODULO" ]; then
   echo "ERRO: fonte do módulo não encontrada em $MODULO" >&2
-  exit 2
+  exit 1
 fi
 
-COMPILADOR="$(pegar 'kotlin-compiler-embeddable-2*.jar')" || exit 2
-STDLIB="$(pegar 'kotlin-stdlib-2*.jar')" || exit 2
-REFLECT="$(pegar 'kotlin-reflect-2*.jar')" || exit 2
-SCRIPTS="$(pegar 'kotlin-script-runtime-2*.jar')" || exit 2
-DAEMON="$(pegar 'kotlin-daemon-embeddable-2*.jar')" || exit 2
-COROUTINES="$(pegar 'kotlinx-coroutines-core-jvm-*.jar')" || exit 2
-ANOTACOES="$(pegar 'annotations-23*.jar')" || exit 2
+COMPILADOR="$(pegar 'kotlin-compiler-embeddable-2*.jar')" || exit $SEM_DEPENDENCIA
+STDLIB="$(pegar 'kotlin-stdlib-2*.jar')" || exit $SEM_DEPENDENCIA
+REFLECT="$(pegar 'kotlin-reflect-2*.jar')" || exit $SEM_DEPENDENCIA
+SCRIPTS="$(pegar 'kotlin-script-runtime-2*.jar')" || exit $SEM_DEPENDENCIA
+DAEMON="$(pegar 'kotlin-daemon-embeddable-2*.jar')" || exit $SEM_DEPENDENCIA
+COROUTINES="$(pegar 'kotlinx-coroutines-core-jvm-*.jar')" || exit $SEM_DEPENDENCIA
+ANOTACOES="$(pegar 'annotations-23*.jar')" || exit $SEM_DEPENDENCIA
 
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
