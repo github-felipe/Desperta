@@ -103,12 +103,16 @@ Settings, não um prompt. Duas armadilhas do SDK cobertas: sem a declaração no
 manifesto a chamada rejeita; e se o usuário **revogar** na tela, o Android
 reinicia o app e a Promise nunca resolve, então a espera tem prazo (20 s).
 
-### Orçamento de triggers: o teto de 64 do iOS
+### Orçamento de triggers: o teto de 64 **do iOS**
 
 O iOS guarda no máximo **64 notificações locais pendentes** e descarta o
 excedente em silêncio. O limite é **por trigger, não por alarme**: um alarme de
 7 dias consome 7. O backend aceita 30 alarmes → 30 × 7 = **210**, mais de 3× o
 teto. Sem política, o excedente simplesmente não toca.
+
+O teto é **só do iOS** (`Platform.OS === 'ios' ? 56 : Infinity`). No Android não
+existe esse limite: cortar em 56 apagaria alarmes válidos em silêncio, e o
+sintoma só apareceria em produção, com muitos alarmes.
 
 Política implementada (`planejarTriggers`, função pura):
 
@@ -116,7 +120,7 @@ Política implementada (`planejarTriggers`, função pura):
 | :--- | :--- | :--- |
 | 1 | cada alarme ativo recebe a **sua próxima** ocorrência | nenhum alarme fica mudo por causa de um vizinho que usa 7 dias |
 | 2 | o resto do orçamento vai para as ocorrências mais próximas, globalmente | os 7 dias de quem toca cedo não engolem o espaço de quem toca tarde |
-| limite | **56** triggers (+ **8** reservados às sonecas) | abaixo dos 64, com margem para sonecas pendentes |
+| limite | **56** triggers no iOS (+ **8** reservados às sonecas); sem teto no Android | abaixo dos 64, com margem para sonecas pendentes |
 
 Escolhemos orçamento fixo em vez de janela deslizante porque os triggers
 `WEEKLY`/`DATE` se repetem sozinhos: a agenda não depende de o app abrir para se

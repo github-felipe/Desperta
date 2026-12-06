@@ -249,7 +249,8 @@ function reset() {
   platform.OS = 'ios';
   exactAlarm = 'granted';
 
-  // ===== 6. Teto de notificações (iOS descarta acima de 64) =====
+  // ===== 6. Teto de notificações (só o iOS descarta acima de 64) =====
+  platform.OS = 'ios';
   reset();
   const muitos = [];
   for (let i = 0; i < 30; i++) {
@@ -257,7 +258,7 @@ function reset() {
   }
   await agenda.sincronizarAgendaLocal(muitos);
   checar('teto: 30 alarmes x 5 dias não passa de 64 triggers', AGENDADAS.size <= 64, `agendadas=${AGENDADAS.size}`);
-  checar('teto: orçamento respeitado (56 + margem p/ sonecas)', AGENDADAS.size === 56, `agendadas=${AGENDADAS.size}`);
+  checar('teto: orçamento iOS respeitado (56 + margem p/ sonecas)', AGENDADAS.size === 56, `agendadas=${AGENDADAS.size}`);
 
   // R4 — o caso que o corte guloso errava: 30 alarmes de 7 dias = 210 triggers.
   // Ordem da API = ordem dos alarmes; o corte antigo consumia o orçamento nos
@@ -270,7 +271,7 @@ function reset() {
     }));
   }
   reset();
-  const plano = agenda.planejarTriggers(todos7, 'alarmClock', new Date(2026, 0, 6, 12, 0, 0));
+  const plano = agenda.planejarTriggers(todos7, 'alarmClock', 56, new Date(2026, 0, 6, 12, 0, 0));
   checar('R4: plano cabe no orçamento', plano.escolhidos.length === 56, `escolhidos=${plano.escolhidos.length}`);
   const porAlarme = new Map();
   for (const c of plano.escolhidos) porAlarme.set(c.alarme.id, (porAlarme.get(c.alarme.id) || 0) + 1);
@@ -292,7 +293,7 @@ function reset() {
   for (let i = 0; i < 60; i++) {
     domingos.push(alarme({ id: `dom_${i}`, horario: `0${i % 10}:15`, dias_semana: ['dom'] }));
   }
-  const planoDom = agenda.planejarTriggers(domingos, 'alarmClock', new Date(2026, 0, 6, 12, 0, 0));
+  const planoDom = agenda.planejarTriggers(domingos, 'alarmClock', 56, new Date(2026, 0, 6, 12, 0, 0));
   checar('R4: 60 alarmes de 1 dia também param em 56 (limite é por trigger)',
     planoDom.escolhidos.length === 56 && planoDom.cortados.length === 4,
     `escolhidos=${planoDom.escolhidos.length} cortados=${planoDom.cortados.length}`);
@@ -304,6 +305,27 @@ function reset() {
   checar('R4: sync real não deixa alarme mudo',
     new Set([...AGENDADAS.values()].map((v) => v.content.data.alarmeId)).size === 30,
     `alarmes distintos=${new Set([...AGENDADAS.values()].map((v) => v.content.data.alarmeId)).size}`);
+
+  // R4b — o teto é DO iOS. No Android, cortar em 56 apagaria alarmes válidos
+  // (não existe limite de 64 lá), e o defeito só apareceria em produção.
+  platform.OS = 'android';
+  exactAlarm = 'granted';
+  reset();
+  const noAndroid = await agenda.sincronizarAgendaLocal(todos7);
+  checar('R4b: no Android NÃO há corte — 30 x 7 = 210 triggers agendados',
+    AGENDADAS.size === 210, `agendadas=${AGENDADAS.size}`);
+  checar('R4b: no Android nada é reportado como cortado',
+    noAndroid.cortados === 0 && noAndroid.alarmesIncompletos.length === 0,
+    `cortados=${noAndroid.cortados} incompletos=${noAndroid.alarmesIncompletos.length}`);
+  platform.OS = 'ios';
+  exactAlarm = 'granted';
+  reset();
+
+  // Planner com teto infinito (Android): nada é cortado nem limitado.
+  const planoInfinito = agenda.planejarTriggers(todos7, 'alarmClock', Number.POSITIVE_INFINITY,
+    new Date(2026, 0, 6, 12, 0, 0));
+  checar('R4b: planner com teto Infinity agenda tudo (210)',
+    planoInfinito.escolhidos.length === 210 && planoInfinito.cortados.length === 0);
 
   // ===== R6. O retorno do sync é honesto (falha parcial visível) =====
   platform.OS = 'ios';

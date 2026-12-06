@@ -41,9 +41,23 @@ const TIPO_SONECA = 'soneca';
  * abrir para se renovar: é isso que permite um orçamento fixo sem janela
  * deslizante em JS (que precisaria de background task e não é confiável).
  */
-const LIMITE_NOTIFICACOES = 56;
+const LIMITE_NOTIFICACOES_IOS = 56;
 /** Fatia do teto de 64 do iOS reservada às sonecas, que também são triggers. */
-const RESERVA_SONECAS = 8;
+const RESERVA_SONECAS_IOS = 8;
+
+/**
+ * Teto de triggers **desta plataforma**.
+ *
+ * `Infinity` no Android é intencional: o limite de 64 é do iOS. Aplicá-lo no
+ * Android cortaria alarmes válidos em silêncio (30 alarmes × 7 dias virariam 56
+ * triggers em vez de 210), e o sintoma apareceria só em produção, com muitos
+ * alarmes. Regra derivada do SO tem de morar atrás de `Platform.OS`, nunca numa
+ * constante global.
+ */
+function tetoDeTriggers(): number {
+  return Platform.OS === 'ios' ? LIMITE_NOTIFICACOES_IOS : Number.POSITIVE_INFINITY;
+}
+
 /** Re-tentativas por trigger antes de contar falha. */
 const TENTATIVAS = 2;
 
@@ -321,7 +335,10 @@ export interface ResultadoAgenda {
   agendados: number;
   /** Triggers que falharam mesmo depois da re-tentativa. */
   falhas: number;
-  /** Ocorrências que não couberam no orçamento do sistema. */
+  /**
+   * Ocorrências que não couberam no orçamento do sistema.
+   * Sempre 0 no Android: o teto de 64 notificações é do iOS.
+   */
   cortados: number;
   /** Alarmes que perderam pelo menos uma ocorrência (ou todas). */
   alarmesIncompletos: string[];
@@ -402,6 +419,7 @@ export interface Candidato {
 export function planejarTriggers(
   alarmes: Alarme[],
   entrega: Entrega,
+  teto: number = LIMITE_NOTIFICACOES_IOS,
   referencia = new Date(),
 ): { escolhidos: Candidato[]; cortados: Candidato[]; limitados: Set<string> } {
   const ativos = alarmes
@@ -419,7 +437,7 @@ export function planejarTriggers(
   const escolhidos: Candidato[] = [];
   const excedentes: Candidato[] = [];
   for (const { candidatos } of ordenados) {
-    if (escolhidos.length < LIMITE_NOTIFICACOES) {
+    if (escolhidos.length < teto) {
       escolhidos.push(candidatos[0]);
       execucoes.push(...candidatos.slice(1));
     } else {
@@ -433,7 +451,7 @@ export function planejarTriggers(
   // Passada 2 — o resto do orçamento vai para as ocorrências mais próximas,
   // independentemente do alarme de origem.
   execucoes.sort((a, b) => a.quando.getTime() - b.quando.getTime());
-  const espaco = Math.max(0, LIMITE_NOTIFICACOES - escolhidos.length);
+  const espaco = Number.isFinite(teto) ? Math.max(0, teto - escolhidos.length) : execucoes.length;
   escolhidos.push(...execucoes.slice(0, espaco));
   const cortados = [...execucoes.slice(espaco), ...excedentes];
 
@@ -538,7 +556,8 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<Resulta
     }
   }
 
-  const plano = planejarTriggers(alarmes, resultado.entrega);
+  const teto = tetoDeTriggers();
+  const plano = planejarTriggers(alarmes, resultado.entrega, teto);
   const idsPorAlarme: RegistroPorAlarme = {};
   const novosIds = new Set<string>();
   let falhas = 0;
@@ -585,7 +604,7 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<Resulta
     // não toca. O teto é do sistema operacional, não uma escolha do app.
     console.warn(
       `[agendaLocal] ${plano.cortados.length + falhas} ocorrência(s) sem trigger: ` +
-        `orçamento de ${LIMITE_NOTIFICACOES} triggers (de ${LIMITE_NOTIFICACOES + RESERVA_SONECAS} do iOS) ` +
+        `orçamento de ${LIMITE_NOTIFICACOES_IOS} triggers (de ${LIMITE_NOTIFICACOES_IOS + RESERVA_SONECAS_IOS} do iOS) ` +
         `e ${falhas} falha(s) de agendamento.`,
     );
   }
