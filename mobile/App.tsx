@@ -38,6 +38,13 @@ interface AlarmeTocando {
 }
 
 const AVISO_SAIU = 'Você saiu da conta. Seus alarmes continuam neste aparelho.';
+/**
+ * Anúncio do logout PEDIDO. A faixa (`AVISO_SAIU`) não aparece nesse caso: o
+ * usuário agiu, o cabeçalho já muda de nome para "Convidado" — repetir a
+ * explicação na tela seria ruído. Para o leitor de tela, porém, a mudança
+ * silenciosa precisa de voz: daí o anúncio existir nos dois caminhos.
+ */
+const ANUNCIO_SAIU = 'Você saiu. Seus alarmes continuam neste aparelho.';
 
 /**
  * O app é local-first: abre em `TelaAlarmes` sem login.
@@ -168,20 +175,61 @@ export default function App() {
     };
   }, [abrirDoAlarme]);
 
-  // 401 em qualquer requisição autenticada → CONVIDADO, não "login
-  // obrigatório". A sessão morreu, os alarmes do aparelho não; a faixa explica
-  // e o despertador de amanhã segue agendado.
-  useEffect(() => {
-    registrarExpiraSessao(() => {
-      sessaoInvalidada.current = true;
-      apagarSessao().catch(() => {});
+  /**
+   * A ÚNICA porta para o modo convidado.
+   *
+   * `sair()` e o 401 global usam esta função. Antes eram duas sequências
+   * escritas à mão, e a do 401 esqueceu exatamente o passo que impede o
+   * despertador de amanhã de morrer: adotar o cache da conta como alarmes
+   * locais. Dois caminhos que zeram a sessão não podem divergir de novo.
+   *
+   * A ordem não é estilo: **adotar antes de `setSessao(null)`**. A tela relê
+   * `lerAlarmesLocais()` no efeito disparado pela troca de sessão; se o
+   * `setSessao(null)` viesse primeiro, ela leria a gaveta do convidado ainda
+   * vazia e `sincronizarAgendaLocal([])` cancelaria todos os triggers — com
+   * `falhas: 0`, então sem nem o banner de falha para avisar.
+   */
+  const virarConvidado = useCallback(
+    async (opcoes: { aviso: string; anuncio?: string; invalidarRestore?: boolean }) => {
+      if (opcoes.invalidarRestore) {
+        sessaoInvalidada.current = true;
+      }
+      await apagarSessao();
+
+      // Os alarmes que vieram da conta passam a ser do aparelho. Sem esta
+      // adoção a tela do convidado abriria vazia depois da queda de sessão, e
+      // o usuário veria o despertador de amanhã "sumir" — mesmo com o trigger
+      // ainda agendado.
+      await adotarComoLocais(await lerCacheAlarmes());
+
       setAlarmeTocando(null);
       setSessao(null);
       setSheetAberto(false);
-      setAvisoConta(AVISO_SAIU);
+      setAvisoConta(opcoes.aviso);
+
+      // Reagenda a partir do que está no aparelho: mesma lista visível, mesmos
+      // triggers, fonte nova.
+      const locais = await lerAlarmesLocais();
+      if (locais.length > 0) {
+        await sincronizarAgendaLocal(locais);
+      }
+      if (opcoes.anuncio) {
+        AccessibilityInfo.announceForAccessibility(opcoes.anuncio);
+      }
+    },
+    [],
+  );
+
+  // 401 em qualquer requisição autenticada → CONVIDADO, não "login
+  // obrigatório". A sessão morreu, os alarmes do aparelho não; a faixa explica
+  // e o despertador de amanhã segue agendado. Mesmo caminho do logout: se o
+  // 401 tivesse sequência própria, ela voltaria a divergir do `sair()`.
+  useEffect(() => {
+    registrarExpiraSessao(() => {
+      void virarConvidado({ aviso: AVISO_SAIU, invalidarRestore: true });
     });
     return () => registrarExpiraSessao(null);
-  }, []);
+  }, [virarConvidado]);
 
   async function reenviarPendentes(para: Sessao | null) {
     if (!para) return;
@@ -207,9 +255,14 @@ export default function App() {
       // Sem "Sincronizado ✓": o app não comemora o que já era o esperado.
       setSheetAberto(false);
       if (resultado.pendentes === 0) {
+        // No relogin em que tudo já estava na conta, `enviados` é 0 — anunciar
+        // "Seus 0 alarmes estão na nuvem" seria falso e humilhante. O que o
+        // usuário quer ouvir é quantos dos seus alarmes estão lá: os criados
+        // nesta rodada mais os que já estavam.
+        const naNuvem = resultado.enviados + resultado.jaNaConta;
         AccessibilityInfo.announceForAccessibility(
-          `Sincronizado. Seus ${resultado.enviados} ${
-            resultado.enviados === 1 ? 'alarme está' : 'alarmes estão'
+          `Sincronizado. Seus ${naNuvem} ${
+            naNuvem === 1 ? 'alarme está' : 'alarmes estão'
           } na nuvem.`,
         );
       }
@@ -233,30 +286,10 @@ export default function App() {
   async function sair() {
     // Sair NÃO cancela a agenda local. A lista do aparelho continua e os
     // triggers seguem; sem isso o despertador de amanhã morreria porque o
-    // usuário trocou de conta.
-    await apagarSessao();
-
-    // Os alarmes que vieram da conta passam a ser do aparelho. Sem esta adoção
-    // a tela do convidado (que lê `alarmesLocal`) abriria vazia depois do
-    // logout, e o usuário veria o despertador de amanhã "sumir" — mesmo com o
-    // trigger agendado.
-    const daConta = await lerCacheAlarmes();
-    await adotarComoLocais(daConta);
-
-    setAlarmeTocando(null);
-    setSessao(null);
-    setSheetAberto(false);
-    setAvisoConta('');
-
-    // Reagenda a partir do que está no aparelho: mesma lista visível, mesmos
-    // triggers, fonte nova.
-    const locais = await lerAlarmesLocais();
-    if (locais.length > 0) {
-      await sincronizarAgendaLocal(locais);
-    }
-    AccessibilityInfo.announceForAccessibility(
-      'Você saiu. Seus alarmes continuam neste aparelho.',
-    );
+    // usuário trocou de conta. A adoção, a troca de fonte e a reagenda vivem
+    // em `virarConvidado()` — a mesma porta do 401, para os dois caminhos não
+    // poderem divergir.
+    await virarConvidado({ aviso: '', anuncio: ANUNCIO_SAIU });
   }
 
   async function concluirAlarme() {

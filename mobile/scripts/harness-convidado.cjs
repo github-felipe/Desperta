@@ -216,6 +216,64 @@ const sessao = { token: 'tk', usuario: { id: 'u1', nome: 'QA', email: 'qa@teste.
   checar('logout: o alarme adotado é agendado (despertador de amanhã sobrevive)',
     r.falhas === 0 && triggers().length > 0, `triggers=${triggers().length} falhas=${r.falhas}`);
 
+  // ===== 10. O par REMOTO×REMOTO: o ciclo sair→entrar completo =====
+  //
+  // Este é o cenário que faltava aqui — e por isso a suíte dizia "nada duplica"
+  // enquanto o app real duplicava a cada relogin. O bloco 8 compara LOCAL
+  // contra REMOTO; o bloco 9 prova só `adotarComoLocais`. Nenhum dos dois
+  // contém o que o produto produz: DOIS registros no servidor com o mesmo
+  // conteúdo, porque o POST cria id novo e o envio antigo não consultava a
+  // conta. O mock de POST era `async () => ({...d, id: 'srv_' + d.rotulo})`,
+  // que NÃO realimenta `listarAlarmes` — o par era irrepresentável.
+  //
+  // Agora o servidor do mock PERSISTE e o POST cria id novo, como o Go.
+  reset();
+  const srv = [];
+  let seqSrv = 0;
+  api.listarAlarmes = async () => srv.filter((a) => !a.excluido);
+  api.criarAlarme = async (_s, d) => {
+    const a = { ...d, id: `srv_${++seqSrv}`, usuario_id: 'u1', excluido: false, criado_em: '', atualizado_em: '' };
+    srv.push(a);
+    return a;
+  };
+
+  // O usuário monta 2 alarmes logado; a tela gravou o cache.
+  await api.criarAlarme(sessao, dados({ rotulo: 'Manhã', horario: '07:00' }));
+  await api.criarAlarme(sessao, dados({ rotulo: 'Tarde', horario: '15:00' }));
+  const CHAVE_CACHE = 'desperta_alarmes_cache';
+  await armazem.set(CHAVE_CACHE, JSON.stringify(await api.listarAlarmes()));
+
+  checar('ciclo: a conta começa com 2 alarmes', srv.length === 2, `conta=${srv.length}`);
+
+  for (let ciclo = 1; ciclo <= 3; ciclo++) {
+    // SAIR: adota o cache como locais (é o que `virarConvidado()` faz).
+    await convidado.adotarComoLocais(JSON.parse(await armazem.get(CHAVE_CACHE)));
+    // ENTRAR DE NOVO: o sheet chama `enviarParaConta`.
+    const envio = await repo.enviarParaConta(sessao);
+    const naConta = (await api.listarAlarmes()).length;
+    const naTela = (await repo.listar(sessao)).length;
+    checar(`ciclo ${ciclo}: relogin NÃO duplica na conta (conta=2, tela=2)`,
+      naConta === 2 && naTela === 2,
+      `conta=${naConta} tela=${naTela} enviados=${envio.enviados} jaNaConta=${envio.jaNaConta}`);
+    await armazem.set(CHAVE_CACHE, JSON.stringify(await api.listarAlarmes()));
+  }
+  checar('ciclo: nada foi postado de novo (o POST cria id novo — reenviar é duplicar)',
+    srv.length === 2, `registros=${srv.length} POSTs=${seqSrv}`);
+
+  // Conta JÁ duplicada por uma versão anterior: o app não soma uma terceira
+  // cópia, e a lista mostra uma linha só.
+  reset();
+  srv.length = 0;
+  seqSrv = 0;
+  await api.criarAlarme(sessao, dados({ rotulo: 'Repetido', horario: '06:00' }));
+  await api.criarAlarme(sessao, dados({ rotulo: 'Repetido', horario: '06:00' }));
+  await convidado.adotarComoLocais(await api.listarAlarmes());
+  const envioDup = await repo.enviarParaConta(sessao);
+  checar('conta já duplicada: o relogin não cria uma terceira cópia',
+    srv.length === 2 && envioDup.enviados === 0, `registros=${srv.length} enviados=${envioDup.enviados}`);
+  checar('conta já duplicada: a lista mostra uma linha só',
+    (await repo.listar(sessao)).length === 1, `n=${(await repo.listar(sessao)).length}`);
+
   console.log(`\n>>> ${falhas} falha(s)`);
   process.exit(falhas === 0 ? 0 : 1);
 })().catch((e) => {
