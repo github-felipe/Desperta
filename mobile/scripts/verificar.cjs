@@ -3,10 +3,21 @@
 //   2. roda o gerador de desafios contra um parser independente
 //   3. roda a lógica de agenda/soneca contra mocks de expo-notifications
 //   4. confere o tema (contraste WCAG) — verifica-contraste.mjs
+//   4b. confere que os sons chegam a res/raw — OPT-IN, precisa de `expo prebuild`
 //   5. confere que as permissões Android chegam ao manifesto gerado
 //
 // Uso: node scripts/verificar.cjs
 // Sai com 1 se qualquer etapa falhar.
+//
+// O passo 4b é a ÚNICA etapa que compila nativo: `expo prebuild` consome mais de
+// 1 GB de RSS e já causou OOM-kill duplo nesta máquina de 7 GB (Hermes + daemon
+// Java morreram). Por isso ele é opt-in explícito:
+//
+//   VERIFICAR_PREBUILD=1 node scripts/verificar.cjs   # num PC com memória
+//
+// Sem a variável o passo não roda e aparece como PULADO no relatório, com a
+// contagem separada das falhas. Portão que se auto-pula com exit 0 em silêncio
+// é portão falso: aqui o pulo é visível e contado.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -35,6 +46,9 @@ function rodar(titulo, comando, args, opcoes = {}) {
 }
 
 let ok = true;
+// Etapas puladas de propósito (não rodaram por falta de ambiente/dependência).
+// Ficam separadas das falhas no relatório final: skip visível, nunca verde mudo.
+const pulados = [];
 
 // 1. Compila os módulos que os harnesses importam. Sem isso eles não rodam —
 //    `node --experimental-strip-types` não resolve os imports sem extensão que
@@ -197,7 +211,20 @@ ok = rodar('Contraste do tema', 'node', ['scripts/verifica-contraste.mjs']) && o
 //     cai para o som padrão do sistema SEM erro quando o nome não está em
 //     res/raw, então um app.json sem o array `sounds` deixa o "som do alarme"
 //     correto no código e mudo no aparelho. Prova por prebuild real.
-ok = rodar('Som do alarme publicado em res/raw', 'node', ['scripts/verifica-som-em-raw.cjs']) && ok;
+//
+//     OPT-IN: `expo prebuild` é compilação nativa (≥1 GB de RSS) e já causou
+//     OOM-kill duplo na máquina de 7 GB. Sem VERIFICAR_PREBUILD=1 o passo NÃO
+//     roda e entra na contagem de pulados — o relatório diz que foi pulado.
+const prebuildLigado = process.env.VERIFICAR_PREBUILD === '1';
+process.stdout.write('\n=== Som do alarme publicado em res/raw ===\n');
+if (prebuildLigado) {
+  ok = rodar('Som do alarme publicado em res/raw', 'node', ['scripts/verifica-som-em-raw.cjs']) && ok;
+} else {
+  console.log(
+    'PULADO (prebuild desligado nesta máquina — rode com VERIFICAR_PREBUILD=1 num PC com memória)',
+  );
+  pulados.push('Som do alarme publicado em res/raw (VERIFICAR_PREBUILD=1)');
+}
 
 // 5. Permissões Android: confere o que o app.json realmente injeta.
 //    `expo config --type introspect` não faz o merge de manifesto das
@@ -236,5 +263,19 @@ if (gerou) {
   ok = false;
 }
 
-console.log(`\n${ok ? '>>> TUDO VERDE' : '>>> HÁ FALHAS ACIMA'}`);
+const totalPulados = pulados.length;
+if (totalPulados > 0) {
+  console.log(`\n>>> ${totalPulados} etapa(s) PULADA(S) — não contam como verde:`);
+  for (const p of pulados) console.log(`    - ${p}`);
+}
+if (ok && totalPulados > 0) {
+  // Nunca dizer "TUDO VERDE" com etapa pulada: seria o portão falso que a
+  // própria QA apontou. O status diz o que foi provado e o que não foi.
+  console.log(
+    `\n>>> VERDE PARCIAL — ${totalPulados} pulado(s), 0 falha(s). ` +
+      'A etapa pulada não foi provada nesta máquina: rode com VERIFICAR_PREBUILD=1 num PC com memória.',
+  );
+} else {
+  console.log(`\n${ok ? '>>> TUDO VERDE' : '>>> HÁ FALHAS ACIMA'}`);
+}
 process.exit(ok ? 0 : 1);
