@@ -722,6 +722,31 @@ export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promi
   const entrega = await entregaDeAlarme();
   const quando = new Date(Date.now() + Math.max(1, minutos) * 60 * 1000);
 
+  const registro = await lerRegistro();
+  const anteriores = registro.sonecas[alarme.id] ?? [];
+
+  // Teto de sonecas simultâneas no iOS. O teto de 64 é do sistema e o
+  // orçamento do sync já desconta as sonecas vivas, mas elas nascem DEPOIS do
+  // sync (o usuário soneca com a lista montada): sem este limite, 30 alarmes
+  // com uma soneca cada davam 86 triggers. `cancelarIds` aqui dispensa a mais
+  // antiga — quem soneca de novo já teve a promessa anterior revogada.
+  if (Platform.OS === 'ios') {
+    const vivas = await contarSonecasVivas(registro);
+    // `anteriores` conta para o próprio alarme: sonegar de novo substitui, não
+    // soma. Só precisa abrir vaga quando a soneca é de OUTRO alarme.
+    const outras = Math.max(0, vivas - (anteriores.length > 0 ? 1 : 0));
+    if (outras >= RESERVA_SONECAS_IOS) {
+      const excedente = outras - RESERVA_SONECAS_IOS + 1;
+      const descartaveis = Object.entries(registro.sonecas)
+        .filter(([id]) => id !== alarme.id)
+        .slice(0, excedente);
+      for (const [id, ids] of descartaveis) {
+        await cancelarIds(ids);
+        delete registro.sonecas[id];
+      }
+    }
+  }
+
   let id: string | null = null;
   for (let tentativa = 0; tentativa < 2 && id === null; tentativa++) {
     try {
@@ -748,11 +773,10 @@ export async function agendarSonecaLocal(alarme: Alarme, minutos: number): Promi
   }
 
   if (!id) {
+    await gravarRegistro(registro);
     return false;
   }
 
-  const registro = await lerRegistro();
-  const anteriores = registro.sonecas[alarme.id] ?? [];
   if (anteriores.length > 0) {
     // "Sonecar de novo" dispensa o toque anterior: duas sonecas vivas do mesmo
     // alarme tocariam em sequência e a segunda viraria alarme fantasma.
