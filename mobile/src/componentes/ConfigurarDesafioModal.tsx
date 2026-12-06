@@ -7,6 +7,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  type AccessibilityActionEvent,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -66,6 +67,31 @@ export function ConfigurarDesafioModal({
     if (!rascunho) return;
     const novaQtd = Math.min(10, Math.max(1, rascunho.quantidade + delta));
     atualizar({ ...rascunho, quantidade: novaQtd });
+  }
+
+  /**
+   * O stepper é UMA parada de leitor de tela, não duas (`−` e `+` como botões
+   * separados). `accessible` no container colapsa os filhos num só elemento
+   * `adjustable`; as ações `increment`/`decrement` chamam a mesma função do
+   * toque e respeitam o limite — em 1 o decremento não dispara, em 10 o
+   * incremento não dispara, igual ao `disabled` dos botões.
+   */
+  function acoesDoPasso(rotulo: string, valorAtual: number, min: number, max: number) {
+    return {
+      accessible: true,
+      accessibilityRole: 'adjustable' as const,
+      accessibilityLabel: rotulo,
+      accessibilityActions: [{ name: 'increment' }, { name: 'decrement' }],
+      onAccessibilityAction: (evento: AccessibilityActionEvent) => {
+        if (evento.nativeEvent.actionName === 'increment') {
+          if (valorAtual < max) alterarQuantidade(1);
+          return;
+        }
+        if (evento.nativeEvent.actionName === 'decrement') {
+          if (valorAtual > min) alterarQuantidade(-1);
+        }
+      },
+    };
   }
 
   function alterarDificuldade(dificuldade: Dificuldade) {
@@ -165,6 +191,7 @@ export function ConfigurarDesafioModal({
                   now: rascunho.quantidade,
                   text: `${rascunho.quantidade} questões`,
                 }}
+                {...acoesDoPasso('Quantidade de questões', rascunho.quantidade, 1, 10)}
               >
                 <Pressable
                   onPress={() => alterarQuantidade(-1)}

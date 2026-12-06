@@ -53,7 +53,14 @@ export function CabecalhoApp({
         </Text>
         <Text
           style={[styles.subtitulo, { color: tema.textoSecundario }]}
-          numberOfLines={empilhado ? 2 : 1}
+          // Duas linhas SEMPRE, não só acima de 1,3× de fonte. Medido: em
+          // 320 dp a coluna esquerda fica com ~120 dp (280 úteis − slot
+          // "Sincronizar" de 96 − gap 4 − "+" 48 − gap 12) e "Convidado · Todos
+          // desligados" a 13 pt mede 174 dp. Com 1 linha, o `ellipsizeMode`
+          // comia justamente a palavra "Convidado", que é o badge do modo.
+          // A linha de baixo é metadado: pode ocupar duas linhas em 320 dp sem
+          // mexer na hierarquia, e o título continua em 1.
+          numberOfLines={2}
         >
           {subtitulo}
         </Text>

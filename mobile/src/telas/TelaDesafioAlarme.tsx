@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AccessibilityInfo,
   Alert,
   BackHandler,
   KeyboardAvoidingView,
@@ -12,6 +13,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  type TextInputInstance,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -20,9 +22,17 @@ import { gerarQuestao, Questao } from '../desafios/gerador';
 import { agendarSonecaLocal, cancelarSonecasDoAlarme, limparNotificacaoDoAlarme } from '../servicos/agendaLocal';
 import { lerSonecasUsadas, limparSonecas, registrarSonecaUsada } from '../servicos/armazenamento';
 import { resolverFonteAudio } from '../servicos/sons';
-import { ALVO, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
+import { ALVO, FATOR_REFLOW, raio, TETO_DISPLAY, tipografia, useTema } from '../tema';
 import { Alarme, DesafioConfig } from '../tipos';
 import { inverterSinal, normalizarEntradaNumerica, paraNumero } from '../utils/numero';
+
+/**
+ * Piso do encolhimento automático do horário central: com o teto de 1,4 a
+ * fonte chega a 89,6 pt; se ainda não couber na largura útil (320 dp em tela
+ * pequena), o `adjustsFontSizeToFit` reduz até 70% — 62,7 pt, que ainda é o
+ * maior texto da tela.
+ */
+const MINIMO_HORARIO = 0.7;
 
 interface TelaDesafioAlarmeProps {
   alarme: Alarme;
@@ -55,6 +65,7 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
   const [mensagemErro, setMensagemErro] = useState('');
   const [concluido, setConcluido] = useState(false);
   const [sonecasCarregadas, setSonecasCarregadas] = useState(false);
+  const entradaResposta = useRef<TextInputInstance | null>(null);
 
   const player = useAudioPlayer(resolverFonteAudio(alarme.audio));
 
@@ -148,15 +159,31 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
     return () => inscricao.remove();
   }, [concluido, desistir, encerrar]);
 
+  /**
+   * `liveRegion`/`role="alert"` só valem no Android. No iOS o erro aparecia
+   * MUDO: o usuário de VoiceOver digitava errado e não ouvia nada. Anunciar na
+   * hora em que a mensagem é setada é o par do `liveRegion` — mesmo padrão que o
+   * `App` já usa no logout e no progresso do envio.
+   */
+  function mostrarErro(mensagem: string) {
+    setMensagemErro(mensagem);
+    if (mensagem) {
+      AccessibilityInfo.announceForAccessibility(mensagem);
+    }
+  }
+
   async function verificarResposta() {
     if (!questao) return;
     const valor = paraNumero(respostaTexto);
     if (valor === null) {
-      setMensagemErro(
+      mostrarErro(
         questao.aceitaNegativo
           ? 'Digite o número (o botão ± troca o sinal).'
           : 'Digite um número válido.',
       );
+      // Devolve o foco ao campo de resposta: o erro é sobre o que ele acabou de
+      // digitar, e sem o foco o cursor fica fora da tela para o leitor de tela.
+      entradaResposta.current?.focus();
       return;
     }
 
@@ -182,6 +209,8 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     }
     setMensagemErro('Resposta incorreta. Tente novamente.');
+    AccessibilityInfo.announceForAccessibility('Resposta incorreta. Tente novamente.');
+    entradaResposta.current?.focus();
   }
 
   async function acionarSoneca() {
@@ -189,7 +218,7 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
     player.pause();
     const agendada = await agendarSonecaLocal(alarme, alarme.soneca_minutos);
     if (!agendada) {
-      setMensagemErro('Não foi possível agendar a soneca. Resolva os desafios para desligar.');
+      mostrarErro('Não foi possível agendar a soneca. Resolva os desafios para desligar.');
       return;
     }
     await registrarSonecaUsada(alarme.id);
@@ -248,13 +277,28 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
   if (!questao) {
     return (
       <View style={[styles.tela, { backgroundColor: tema.fundo }]}>
-        <View style={styles.topoSemDesafio}>
-          <Text style={[styles.tagTocando, { color: tema.acentoTextoPlano }]}>TOCANDO</Text>
-          <Text style={[styles.horarioGrande, { color: tema.texto }]}>{alarme.horario}</Text>
-          <Text style={[styles.rotuloAlarme, { color: tema.textoSecundario }]}>
-            {alarme.rotulo}
-          </Text>
-        </View>
+        {/* O ramo sem desafio era `View` fixo: com Dynamic Type grande o
+            horário central transbordava e não havia para onde rolar (o ramo
+            com questão já usa `ScrollView`). Agora o miolo rola — o rodapé
+            (Desligar / soneca / desistir) continua fixo, que é o que precisa
+            estar alcançável de qualquer forma.
+            NÃO usar `allowFontScaling={false}`: a proibição é da spec. */}
+        <ScrollView contentContainerStyle={styles.topoSemDesafioRolavel}>
+          <View style={styles.topoSemDesafio}>
+            <Text style={[styles.tagTocando, { color: tema.acentoTextoPlano }]}>TOCANDO</Text>
+            <Text
+              style={[styles.horarioGrande, { color: tema.texto }]}
+              maxFontSizeMultiplier={TETO_DISPLAY}
+              adjustsFontSizeToFit
+              minimumFontScale={MINIMO_HORARIO}
+            >
+              {alarme.horario}
+            </Text>
+            <Text style={[styles.rotuloAlarme, { color: tema.textoSecundario }]}>
+              {alarme.rotulo}
+            </Text>
+          </View>
+        </ScrollView>
 
         <View style={styles.rodape}>
           <Botao rotulo="Desligar" aoTocar={pararSomEFinalizar} />
@@ -272,7 +316,9 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
     >
       <View style={[styles.cabecalho, { borderBottomColor: tema.borda }]}>
         <View style={styles.topoInfo}>
-          <Text style={[styles.horarioTopo, { color: tema.texto }]}>{alarme.horario}</Text>
+          <Text style={[styles.horarioTopo, { color: tema.texto }]} maxFontSizeMultiplier={TETO_DISPLAY}>
+            {alarme.horario}
+          </Text>
           <Text style={[styles.rotuloTopo, { color: tema.textoSecundario }]} numberOfLines={1}>
             {alarme.rotulo}
           </Text>
@@ -302,7 +348,9 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
             { backgroundColor: tema.superficie, borderColor: tema.bordaControle },
           ]}
         >
-          <Text style={[styles.equacao, { color: tema.texto }]}>{questao.enunciado}</Text>
+          <Text style={[styles.equacao, { color: tema.texto }]} maxFontSizeMultiplier={TETO_DISPLAY}>
+            {questao.enunciado}
+          </Text>
         </View>
 
         <View style={styles.linhaResposta}>
@@ -321,6 +369,7 @@ export function TelaDesafioAlarme({ alarme, modoTeste, aoConcluir }: TelaDesafio
           ) : null}
 
           <TextInput
+            ref={entradaResposta}
             value={respostaTexto}
             onChangeText={(texto) => setRespostaTexto(normalizarEntradaNumerica(texto))}
             placeholder="Resposta"
@@ -390,6 +439,10 @@ const styles = StyleSheet.create({
   tituloOk: { fontSize: tipografia.subtituloSecao, fontWeight: '600' },
   subOk: { fontSize: tipografia.corpoMenor, marginTop: 6 },
   botaoVoltar: { marginTop: 28, width: 160 },
+  topoSemDesafioRolavel: {
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
   topoSemDesafio: {
     flex: 1,
     alignItems: 'center',
@@ -458,7 +511,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  textoSinal: { fontSize: 26, fontWeight: '500' },
+  textoSinal: { fontSize: tipografia.tituloPagina, fontWeight: '500' },
   inputResposta: {
     flex: 1,
     borderWidth: 1,
@@ -466,7 +519,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     paddingHorizontal: 16,
     minHeight: ALVO,
-    fontSize: 20,
+    fontSize: tipografia.entradaGrande,
     fontVariant: ['tabular-nums'],
     textAlign: 'center',
   },

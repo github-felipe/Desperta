@@ -84,6 +84,13 @@ ok = rodar('Rollback otimista da lista de alarmes', 'node', [
   saida,
 ]) && ok;
 
+// 3c. Invariantes de acessibilidade que `grep -c` não prova: todo stepper com
+//     valor tem ações, todo erro é anunciado no iOS, Dynamic Type nunca é
+//     desligado.
+ok = rodar('Acessibilidade (steppers, anúncio de erro, Dynamic Type)', 'node', [
+  'scripts/verifica-a11y.cjs',
+]) && ok;
+
 // 4. Contraste do tema (WCAG 1.4.3 / 1.4.11), nos dois temas.
 ok = rodar('Contraste do tema', 'node', ['scripts/verifica-contraste.mjs']) && ok;
 

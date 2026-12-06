@@ -1,4 +1,5 @@
 import { useColorScheme } from 'react-native';
+import { PALETAS, TEMA_CLARO, TEMA_ESCURO } from './temaPaletas';
 
 /**
  * Tema do Desperta — cores, tipografia, raio e espaço.
@@ -13,116 +14,15 @@ import { useColorScheme } from 'react-native';
  * - `perigo` como texto no tema claro (4,39:1).
  *
  * Todos os pares usados em tela foram medidos com a fórmula WCAG 2.x.
+ *
+ * As PALETAS moraram neste arquivo até o portão de contraste provar que estava
+ * medindo uma cópia velha delas: `scripts/verifica-contraste.mjs` redeclarava
+ * os hexes à mão e nunca leu `PALETAS`, então aprovava token reprovado. Elas
+ * agora vivem em `temaPaletas.ts` (dados puros, sem `react-native`), que é o
+ * que o script importa. Os nomes exportados daqui não mudaram.
  */
-export interface Tema {
-  escuro: boolean;
-
-  // --- superfícies ---
-  /** Fundo da tela. */
-  fundo: string;
-  /** Cartão / linha de lista / grupo de ajustes. */
-  superficie: string;
-  /** Chip, botão secundário, preenchimento de stepper. */
-  superficieSecundaria: string;
-  /** Scrim de diálogo sobre a tela. */
-  scrim: string;
-
-  /**
-   * Divisória DECORATIVA (sob a barra superior, entre linhas de lista).
-   * 1,2:1 é intencional: separação sutil, não limite de componente.
-   * NUNCA usar em input ou botão contornado — para isso existe `bordaControle`.
-   */
-  borda: string;
-  /** Limite de componente interativo. Mínimo 3:1 (WCAG 1.4.11). */
-  bordaControle: string;
-
-  // --- texto ---
-  texto: string;
-  /** Metadado, placeholder, dica, valor de linha. Aprovado para texto normal. */
-  textoSecundario: string;
-  /**
-   * @deprecated Alias de `textoSecundario`, mantido para não quebrar chamadas
-   * antigas. Não criar uso novo: para texto use `textoSecundario`; para ícone
-   * sem rótulo use `iconeDiscreto`.
-   */
-  textoSuave: string;
-  /** Ícone sem rótulo (chevron, play em repouso). Não usar como cor de texto. */
-  iconeDiscreto: string;
-
-  // --- acento ---
-  /** Laranja da marca — idêntico ao original. Só preenchimento. */
-  acento: string;
-  /** Tinta sobre o laranja (rótulo de botão primário, dia selecionado, ícone "+"). */
-  acentoTexto: string;
-  /** Laranja quando é TEXTO/ÍCONE sobre fundo, não preenchimento. */
-  acentoTextoPlano: string;
-
-  // --- estados semânticos ---
-  /** Preenchimento de ação destrutiva (branco por cima passa nos dois temas). */
-  perigo: string;
-  /** Vermelho como texto sobre superfície/fundo. */
-  perigoTexto: string;
-  /** Verde de conclusão. */
-  sucesso: string;
-
-  // --- controles ---
-  /** Trilho do Switch desligado. Mínimo 3:1 contra a superfície. */
-  switchDesligado: string;
-}
-
-const TEMA_ESCURO: Tema = {
-  escuro: true,
-
-  fundo: '#0C0C0E',
-  superficie: '#161619',
-  superficieSecundaria: '#1F1F23',
-  scrim: 'rgba(0, 0, 0, 0.6)',
-
-  borda: '#26262B',
-  bordaControle: '#6E6E78',
-
-  texto: '#F4F4F6',
-  textoSecundario: '#8E8E95',
-  textoSuave: '#8E8E95',
-  iconeDiscreto: '#6E6E78',
-
-  acento: '#FF5A1F',
-  acentoTexto: '#0C0C0E', // 6,27:1 sobre o laranja
-  acentoTextoPlano: '#FF5A1F', // 5,79:1 sobre superficie
-
-  perigo: '#DC2626',
-  perigoTexto: '#EF4444',
-  sucesso: '#22C55E',
-
-  switchDesligado: '#6A6A74', // 3,38:1
-};
-
-const TEMA_CLARO: Tema = {
-  escuro: false,
-
-  fundo: '#F4F4F2',
-  superficie: '#FFFFFF',
-  superficieSecundaria: '#EBEBE8',
-  scrim: 'rgba(0, 0, 0, 0.6)',
-
-  borda: '#E2E2DE',
-  bordaControle: '#82827A',
-
-  texto: '#111113',
-  textoSecundario: '#63636C',
-  textoSuave: '#63636C',
-  iconeDiscreto: '#70707A',
-
-  acento: '#E54D17',
-  acentoTexto: '#111113', // 4,85:1 sobre o laranja
-  acentoTextoPlano: '#C2410C', // 4,70:1 sobre o fundo, 5,18:1 sobre superficie
-
-  perigo: '#DC2626',
-  perigoTexto: '#B91C1C', // 5,42:1 sobre superficieSecundaria, 5,88:1 sobre o fundo
-  sucesso: '#15803D',
-
-  switchDesligado: '#82827A', // 3,52:1
-};
+export type { Tema } from './tiposTema';
+export { PALETAS } from './temaPaletas';
 
 /**
  * Escala tipográfica — nomeia o que o app já usa, para a próxima tela consultar
@@ -140,6 +40,8 @@ export const tipografia = {
   subtituloSecao: 22, // prévia de equação, "Alarme desligado"
   corpoForte: 18, // título de diálogo, glifo do stepper
   entrada: 16, // TextInput
+  /** Resposta do desafio: maior que `entrada`, é o foco da tela. */
+  entradaGrande: 20,
   tituloComponente: 16, // título de barra de modal (600)
   corpo: 15, // botão, rótulo de linha, ação de barra
   corpoMenor: 14, // rótulo de alarme, subtítulo de login
@@ -156,7 +58,10 @@ export const raio = {
   full: 999,
 } as const;
 
-/** Espaço — base 4. */
+/**
+ * Espaço — base 4. Usado nos paddings/margens dos arquivos de tela; o valor
+ * sempre coincide com o literal que substituiu (nenhum pixel mudou).
+ */
 export const espaco = {
   xs: 4,
   sm: 8,
@@ -176,10 +81,21 @@ export const ALVO = 48;
  */
 export const FATOR_REFLOW = 1.3;
 
-export function useTema(): Tema {
+/**
+ * Teto de multiplicação de fonte para os números GIGANTES (horário do alarme
+ * tocando, horário do editor, input web, equação do desafio).
+ *
+ * A 128 pt o relógio de 64 mede 320 dp e não cabe nos 288 úteis de uma tela de
+ * 320 dp — o texto transborda em vez de encolher, porque `fontSize` sozinho não
+ * reflui. `maxFontSizeMultiplier: 1.4` mantém o ganho de leitura até 140% e para
+ * aí; o texto de conteúdo (rótulo, dica, botão) continua crescendo sem teto.
+ *
+ * NUNCA usar `allowFontScaling={false}` no lugar disto: desligar a escala tira
+ * a acessibilidade de quem precisa dela; limitar o topo só evita o transbordo.
+ */
+export const TETO_DISPLAY = 1.4;
+
+export function useTema() {
   const esquema = useColorScheme();
   return esquema === 'light' ? TEMA_CLARO : TEMA_ESCURO;
 }
-
-/** Exportado para verificação automatizada de contraste; não usar em telas. */
-export const PALETAS = { escuro: TEMA_ESCURO, claro: TEMA_CLARO } as const;

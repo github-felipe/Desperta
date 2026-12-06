@@ -4,6 +4,7 @@ import DateTimePicker, {
 } from '@react-native-community/datetimepicker';
 import { useState } from 'react';
 import {
+  AccessibilityInfo,
   Modal,
   Platform,
   Pressable,
@@ -17,7 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { obterMetaDesafio, resumoDesafio } from '../desafios/catalogo';
 import { mensagemDe } from '../servicos/http';
 import { nomeDoAudio } from '../servicos/sons';
-import { ALVO, raio, tipografia, useTema } from '../tema';
+import { ALVO, raio, TETO_DISPLAY, tipografia, useTema } from '../tema';
 import { DadosAlarme, DesafioConfig, DiaSemana } from '../tipos';
 import { dateParaHorario, DIAS_EXTENSO, DIAS_ORDENADOS, horarioParaDate } from '../utils/formatar';
 import { AdicionarDesafioModal } from './AdicionarDesafioModal';
@@ -92,9 +93,58 @@ export function FormularioAlarme({
     }));
   }
 
+  /**
+   * Um stepper vira UMA parada de leitor de tela, não duas.
+   *
+   * Sem isto o TalkBack/VoiceOver lê "−" e "+" como dois botões separados (duas
+   * paradas por campo, oito por formulário) e o usuário nunca ouve o valor
+   * junto do controle. Com `accessible` no container, os filhos colapsam num só
+   * elemento `adjustable`: o valor é lido no foco (`accessibilityValue`) e as
+   * ações `increment`/`decrement` carregam a mesma função do toque.
+   *
+   * A ação respeita o limite: em `min` o decremento não dispara, em `max` o
+   * incremento não dispara — mesma regra do `disabled` dos botões, para que o
+   * gesto e o toque não possam divergir.
+   */
+  function acoesDoPasso(
+    campo: 'soneca_minutos' | 'limite_sonecas',
+    min: number,
+    max: number,
+    rotulo: string,
+    valorAtual: number,
+  ) {
+    return {
+      accessible: true,
+      accessibilityRole: 'adjustable' as const,
+      accessibilityLabel: rotulo,
+      accessibilityActions: [{ name: 'increment' }, { name: 'decrement' }],
+      onAccessibilityAction: (evento: { nativeEvent: { actionName: string } }) => {
+        if (evento.nativeEvent.actionName === 'increment') {
+          if (valorAtual < max) alterarPasso(campo, 1, min, max);
+          return;
+        }
+        if (evento.nativeEvent.actionName === 'decrement') {
+          if (valorAtual > min) alterarPasso(campo, -1, min, max);
+        }
+      },
+    };
+  }
+
+  /**
+   * O `liveRegion` do texto de erro só vale no Android. No iOS a validação
+   * falhava em silêncio para quem usa VoiceOver. Anunciar no instante em que a
+   * mensagem é setada é o par do `liveRegion` — mesmo remédio já usado no `App`.
+   */
+  function mostrarErro(mensagem: string) {
+    setErro(mensagem);
+    if (mensagem) {
+      AccessibilityInfo.announceForAccessibility(mensagem);
+    }
+  }
+
   async function salvar() {
     if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(dados.horario)) {
-      setErro('Informe o horário no formato HH:MM (ex: 06:30).');
+      mostrarErro('Informe o horário no formato HH:MM (ex: 06:30).');
       return;
     }
     setSalvando(true);
@@ -105,7 +155,7 @@ export function FormularioAlarme({
         rotulo: dados.rotulo.trim() || 'Despertador',
       });
     } catch (e) {
-      setErro(mensagemDe(e));
+      mostrarErro(mensagemDe(e));
       setSalvando(false);
     }
   }
@@ -180,7 +230,10 @@ export function FormularioAlarme({
                   accessibilityHint="Abre o seletor de horário"
                   style={styles.horarioBotao}
                 >
-                  <Text style={[styles.horarioGrande, { color: tema.texto }]}>
+                  <Text
+                    style={[styles.horarioGrande, { color: tema.texto }]}
+                    maxFontSizeMultiplier={TETO_DISPLAY}
+                  >
                     {dados.horario}
                   </Text>
                   <Text style={[styles.horarioDica, { color: tema.textoSecundario }]}>
@@ -205,6 +258,7 @@ export function FormularioAlarme({
                   placeholder="07:00"
                   placeholderTextColor={tema.textoSecundario}
                   maxLength={5}
+                  maxFontSizeMultiplier={TETO_DISPLAY}
                   accessibilityLabel="Horário do alarme, formato 24 horas"
                   style={[
                     styles.horarioWebInput,
@@ -390,6 +444,7 @@ export function FormularioAlarme({
                     now: dados.soneca_minutos,
                     text: `${dados.soneca_minutos} minutos`,
                   }}
+                  {...acoesDoPasso('soneca_minutos', 1, 30, 'Intervalo de soneca', dados.soneca_minutos)}
                 >
                   <Pressable
                     onPress={() => alterarPasso('soneca_minutos', -1, 1, 30)}
@@ -462,6 +517,7 @@ export function FormularioAlarme({
                         ? 'Desligado'
                         : `${dados.limite_sonecas} vezes`,
                   }}
+                  {...acoesDoPasso('limite_sonecas', 0, 5, 'Limite de sonecas', dados.limite_sonecas)}
                 >
                   <Pressable
                     onPress={() => alterarPasso('limite_sonecas', -1, 0, 5)}
@@ -616,22 +672,22 @@ const styles = StyleSheet.create({
   blocoHorario: { alignItems: 'center', paddingVertical: 8 },
   horarioBotao: { alignItems: 'center', paddingVertical: 10 },
   horarioGrande: {
-    fontSize: 56,
+    fontSize: tipografia.relogio,
     fontWeight: '300',
     fontVariant: ['tabular-nums'],
     letterSpacing: -1,
   },
   horarioWebInput: {
-    fontSize: 44,
+    fontSize: tipografia.numero,
     fontWeight: '300',
     fontVariant: ['tabular-nums'],
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: raio.md,
     paddingHorizontal: 18,
     paddingVertical: 8,
     textAlign: 'center',
   },
-  horarioDica: { fontSize: 12, marginTop: 4 },
+  horarioDica: { fontSize: tipografia.micro, marginTop: 4 },
   // 7 chips dividindo a linha: cada alvo tem flex 1 com altura 48. Em 320dp
   // cada um fica com ~37dp de largura (>= 24 do 2.5.8) e 48 de altura.
   diasLinha: {
@@ -669,11 +725,11 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     gap: 12,
   },
-  rotuloLinha: { fontSize: 15 },
+  rotuloLinha: { fontSize: tipografia.corpo },
   inputInline: {
     flex: 1,
     textAlign: 'right',
-    fontSize: 15,
+    fontSize: tipografia.corpo,
     paddingVertical: 0,
   },
   valorComSeta: {
@@ -682,7 +738,7 @@ const styles = StyleSheet.create({
     gap: 6,
     maxWidth: '62%',
   },
-  valorLinha: { fontSize: 15 },
+  valorLinha: { fontSize: tipografia.corpo },
   blocoSecao: { gap: 6 },
   cabecalhoSecao: {
     flexDirection: 'row',
@@ -690,11 +746,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 4,
   },
-  secao: { fontSize: 11, fontWeight: '600', letterSpacing: 0.6 },
-  secaoDica: { fontSize: 11 },
-  semDesafios: { paddingHorizontal: 14, paddingVertical: 14, fontSize: 13 },
+  secao: { fontSize: tipografia.rotuloSecao, fontWeight: '600', letterSpacing: 0.6 },
+  secaoDica: { fontSize: tipografia.rotuloSecao },
+  semDesafios: { paddingHorizontal: 14, paddingVertical: 14, fontSize: tipografia.apoio },
   flex1: { flex: 1 },
-  subDesafio: { fontSize: 12, marginTop: 2 },
+  subDesafio: { fontSize: tipografia.micro, marginTop: 2 },
   linhaAdicionar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -702,7 +758,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 13,
   },
-  textoAdicionar: { fontSize: 15, fontWeight: '500' },
+  textoAdicionar: { fontSize: tipografia.corpo, fontWeight: '500' },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   // Alvo 48 com a pílula visual de 32 centralizada.
   passoAlvo: {
@@ -718,11 +774,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepTxt: { fontSize: 18, fontWeight: '500' },
+  stepTxt: { fontSize: tipografia.corpoForte, fontWeight: '500' },
   stepValor: {
     minWidth: 52,
     textAlign: 'center',
-    fontSize: 14,
+    fontSize: tipografia.corpoMenor,
     fontVariant: ['tabular-nums'],
   },
   botaoExcluir: {
@@ -731,5 +787,5 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: 'center',
   },
-  textoExcluir: { fontSize: 15, fontWeight: '600' },
+  textoExcluir: { fontSize: tipografia.corpo, fontWeight: '600' },
 });

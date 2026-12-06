@@ -22,7 +22,7 @@ import { lerCacheAlarmes, salvarCacheAlarmes } from '../servicos/armazenamento';
 import { ehAborto, mensagemDe } from '../servicos/http';
 import { criar, editar, excluir, listar } from '../servicos/repositorioAlarmes';
 import { comAtivo, reverterAtivo } from '../utils/listaAlarmes';
-import { ALVO, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
+import { ALVO, espaco, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
 import { Alarme, criarAlarmePadrao, DadosAlarme, Sessao } from '../tipos';
 import { formatarDiasResumo, proximoAlarme } from '../utils/formatar';
 
@@ -101,18 +101,6 @@ export function TelaAlarmes({
     naTela.current = lista;
     ultimaLista.current = lista;
     setAlarmes(lista);
-  }
-
-  async function aplicarESincronizar(lista: Alarme[]) {
-    aplicarLista(lista);
-    // O cache é do modo logado: no convidado a fonte já é o aparelho e gravar
-    // aqui faria o cache envelhecer por cima dos dados locais.
-    if (!convidado) {
-      await salvarCacheAlarmes(lista);
-    }
-    // O retorno é a única forma de a tela saber que parte da agenda não foi
-    // agendada; descartá-lo (como era) escondia a falha parcial do usuário.
-    setAgenda(await sincronizarAgendaLocal(lista));
   }
 
   async function tentarNovamenteAgenda() {
@@ -426,13 +414,25 @@ export function TelaAlarmes({
               accessibilityState={{ disabled: pedindoExato, busy: pedindoExato }}
               style={({ pressed }) => [
                 styles.avisoAcao,
+                // O estado `busy` NÃO pode ser opacidade: o pai é
+                // `superficieSecundaria`, então `opacity 0.75` mistura fundo e
+                // tinta com o cinza e o par desaba para 4,00 (escuro) /
+                // 3,03 (claro), abaixo de 4,5 no rótulo 14/600. O `Botao` já
+                // faz certo — troca a cor. Aqui é o mesmo remédio: em `busy` o
+                // preenchimento vira `superficieSecundaria` e a tinta vira
+                // `textoSecundario` (5,05 / 4,98).
                 {
-                  backgroundColor: tema.acento,
-                  opacity: pressed || pedindoExato ? 0.75 : 1,
+                  backgroundColor: pedindoExato ? tema.superficieSecundaria : tema.acento,
+                  opacity: pressed ? 0.75 : 1,
                 },
               ]}
             >
-              <Text style={[styles.avisoAcaoTexto, { color: tema.acentoTexto }]}>
+              <Text
+                style={[
+                  styles.avisoAcaoTexto,
+                  { color: pedindoExato ? tema.textoSecundario : tema.acentoTexto },
+                ]}
+              >
                 {pedindoExato ? 'Abrindo…' : 'Permitir'}
               </Text>
             </Pressable>
@@ -473,17 +473,28 @@ export function TelaAlarmes({
               onPress={tentarNovamenteAgenda}
               disabled={resincronizando}
               accessibilityRole="button"
-              accessibilityLabel="Tentar agendar novamente"
+              // O rótulo falado é o texto visível. Antes dizia "Tentar agendar
+              // novamente" com "Tentar de novo" na tela — e, quando ocupado,
+              // dizia "Agendando…" na tela e o rótulo antigo no ouvido. WCAG
+              // 2.5.3 (label-in-name): quem usa controle por voz aciona pelo
+              // nome que vê.
+              accessibilityLabel={resincronizando ? 'Agendando…' : 'Tentar de novo'}
               accessibilityState={{ disabled: resincronizando, busy: resincronizando }}
               style={({ pressed }) => [
                 styles.avisoAcao,
+                // Mesma regra do R3: nada de `opacity` no `busy`.
                 {
-                  backgroundColor: tema.acento,
-                  opacity: pressed || resincronizando ? 0.75 : 1,
+                  backgroundColor: resincronizando ? tema.superficieSecundaria : tema.acento,
+                  opacity: pressed ? 0.75 : 1,
                 },
               ]}
             >
-              <Text style={[styles.avisoAcaoTexto, { color: tema.acentoTexto }]}>
+              <Text
+                style={[
+                  styles.avisoAcaoTexto,
+                  { color: resincronizando ? tema.textoSecundario : tema.acentoTexto },
+                ]}
+              >
                 {resincronizando ? 'Agendando…' : 'Tentar de novo'}
               </Text>
             </Pressable>
@@ -533,7 +544,9 @@ export function TelaAlarmes({
           <Pressable
             onPress={aoDispensarAvisoConta}
             accessibilityRole="button"
-            accessibilityLabel="Fechar aviso"
+            // O texto visível é "Sincronizar" e a ação abre o sheet — o rótulo
+            // falado dizia "Fechar aviso", a ação oposta (WCAG 2.5.3).
+            accessibilityLabel="Sincronizar"
             style={styles.alvoSincronizar}
           >
             <Text style={[styles.avisoLink, { color: tema.acentoTextoPlano }]}>Sincronizar</Text>
@@ -637,10 +650,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginHorizontal: 20,
-    marginBottom: 12,
+    marginHorizontal: espaco.xl,
+    marginBottom: espaco.md,
     paddingVertical: 10,
-    paddingHorizontal: 12,
+    paddingHorizontal: espaco.md,
     borderWidth: 1,
     borderRadius: raio.md,
   },
@@ -650,7 +663,10 @@ const styles = StyleSheet.create({
     minHeight: ALVO,
     minWidth: ALVO,
     paddingHorizontal: 14,
-    borderRadius: 10,
+    // Era `10` literal — não era nem `raio.sm` (8) nem `raio.md` (12). O
+    // degrau que o desenho sempre quis é o do chip/botão secundário, e é o
+    // `raio.sm` que os outros alvos pequenos do app usam.
+    borderRadius: raio.sm,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -659,9 +675,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingBottom: 8,
-    gap: 8,
+    paddingHorizontal: espaco.xl,
+    paddingBottom: espaco.sm,
+    gap: espaco.sm,
   },
   avisoCacheTexto: { fontSize: tipografia.micro, flexShrink: 1 },
   alvoSincronizar: {
@@ -678,9 +694,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-    gap: 12,
+    paddingHorizontal: espaco.xl,
+    paddingVertical: espaco.lg,
+    gap: espaco.md,
   },
   // Acima de 1,3×: conteúdo em cima, controles embaixo à esquerda.
   linhaEmpilhada: { flexDirection: 'column', alignItems: 'stretch' },
