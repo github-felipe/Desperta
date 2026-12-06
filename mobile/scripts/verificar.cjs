@@ -44,6 +44,7 @@ ok = rodar('Compilando TypeScript das camadas de lógica', 'npx', [
   'src/servicos/armazenamento.ts',
   'src/servicos/alarmesLocal.ts',
   'src/servicos/repositorioAlarmes.ts',
+  'src/servicos/resolverAlarme.ts',
   'src/api/alarmes.ts',
   'src/utils/formatar.ts',
   'src/utils/listaAlarmes.ts',

@@ -107,17 +107,37 @@ function assinatura(alarme: Alarme): string {
  * mais para editar sem sessão) e sem `usuario_id`. Deduplica por assinatura, de
  * forma que sair e entrar repetidas vezes não multiplica a lista.
  *
+ * **Carimba a origem** (`origem_conta: <userId>`). É o que permite ao relogin
+ * distinguir "cópia do logout" de "alarme que o usuário criou sem conta": a
+ * primeira já está na conta e não pode ser reenviada, a segunda é pendência de
+ * verdade. Sem o carimbo o rótulo do sheet mentia em todo relogin e a conta
+ * acumulava duplicata (o POST cria id novo).
+ *
+ * A adoção também é idempotente **por origem**, não só por conteúdo: se o
+ * alarme já está no aparelho carimbado com a mesma conta, assinatura igual vira
+ * 0 adotados mesmo que o usuário tenha mudado um campo na cópia local.
+ *
  * Política de posse documentada no relatório: **o aparelho fica com uma cópia
  * utilizável** de tudo o que estava na tela; o servidor continua dono da versão
- * dele. Se o usuário entrar de novo, o envio dos locais recria os que faltarem
- * e o dedupe por assinatura evita duplicata.
+ * dele.
  */
-export async function adotarComoLocais(alarmes: Alarme[]): Promise<number> {
+export async function adotarComoLocais(
+  alarmes: Alarme[],
+  contaId?: string,
+): Promise<number> {
   if (alarmes.length === 0) {
     return 0;
   }
   const atuais = await lerAlarmesLocais();
-  const assinaturas = new Set(atuais.map(assinatura));
+  // A dedupe por conteúdo continua valendo (dois alarmes iguais são
+  // indistinguíveis na tela), mas alarme carimbado de OUTRA conta não bloqueia
+  // a adoção: o usuário pode ter trocado de conta neste aparelho. Chamada sem
+  // `contaId` (compatibilidade) deduplica contra tudo, como antes.
+  const assinaturas = new Set(
+    atuais
+      .filter((a) => !contaId || !a.origem_conta || a.origem_conta === contaId)
+      .map(assinatura),
+  );
   const novos: Alarme[] = [];
   for (const alarme of alarmes) {
     const chave = assinatura(alarme);
@@ -129,6 +149,9 @@ export async function adotarComoLocais(alarmes: Alarme[]): Promise<number> {
       ...alarme,
       id: novoId(),
       usuario_id: '',
+      // O dono REAL do registro: o da conta de onde veio. `alarme.usuario_id`
+      // serve de reserva para chamadas antigas (cache sem o campo).
+      origem_conta: contaId || alarme.usuario_id || undefined,
       excluido: false,
     });
   }
@@ -136,4 +159,30 @@ export async function adotarComoLocais(alarmes: Alarme[]): Promise<number> {
     await salvarAlarmesLocais([...atuais, ...novos]);
   }
   return novos.length;
+}
+
+/**
+ * Alarmes locais que **de fato** faltam na conta `contaId`.
+ *
+ * Carimbado com a mesma conta = já está lá (a cópia do logout); nasceu no
+ * aparelho (sem carimbo) = pendente. Carimbado de OUTRA conta também é
+ * pendente: aquela conta não é mais a atual.
+ */
+export async function alarmesPendentesPara(contaId: string): Promise<Alarme[]> {
+  const locais = await lerAlarmesLocais();
+  return locais.filter((a) => !a.origem_conta || a.origem_conta !== contaId);
+}
+
+/** Quantos locais ainda precisam subir para `contaId`. `null` = convidado. */
+export async function contarPendentesPara(contaId: string | null): Promise<number> {
+  if (!contaId) {
+    // Convidado: a conta de destino ainda é desconhecida. Só é pendência
+    // **certa** o que nasceu no aparelho (sem carimbo); a cópia carimbada de
+    // uma conta pode ir para a mesma conta (já está lá, não conta) ou para
+    // outra. O rótulo do sheet é o que a spec exige honesto no relogin, e ali a
+    // resposta certa é 0.
+    const locais = await lerAlarmesLocais();
+    return locais.filter((a) => !a.origem_conta).length;
+  }
+  return (await alarmesPendentesPara(contaId)).length;
 }

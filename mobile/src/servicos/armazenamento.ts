@@ -30,6 +30,34 @@ export async function lerSessao(): Promise<string | null> {
   return SecureStore.getItemAsync(CHAVE_SESSAO);
 }
 
+/**
+ * Existe sessão salva? **Síncrono e barato**, só para decidir o primeiro frame.
+ *
+ * `lerSessao` é assíncrono (SecureStore no iOS/Android), e um `useState(true)`
+ * para o gate "estou restaurando" custava ao CONVIDADO um `ActivityIndicator`
+ * de abertura — o oposto da decisão 6.3 da spec (o app abre já com a lista ou o
+ * vazio pintado; sem conta não há o que buscar). `SecureStore.getItem` é a
+ * variante síncrona da mesma leitura, então a existência do token pode ser
+ * sabida ANTES do primeiro commit.
+ *
+ * É só um indício, não a validação: o restore assíncrono continua sendo quem
+ * decide se o token vale (expirado, 401 ou perfil). Se este sinal errar para
+ * `false` com um token presente, a lista do convidado aparece e o restore troca
+ * a fonte logo em seguida — nunca um spinner para quem não tem conta.
+ */
+export function existeSessaoSalva(): boolean {
+  if (Platform.OS === 'web') {
+    return false;
+  }
+  try {
+    return Boolean(SecureStore.getItem(CHAVE_SESSAO));
+  } catch {
+    // Chave indisponível/validação do Keychain: trata como convidado e deixa o
+    // restore assíncrono corrigir. Falhar "sem spinner" é melhor que travar.
+    return false;
+  }
+}
+
 export async function apagarSessao(): Promise<void> {
   if (Platform.OS === 'web') {
     // Limpa resíduo de versões que gravavam em localStorage.

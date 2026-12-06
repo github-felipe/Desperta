@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { entrar, registrar } from '../api/auth';
-import { contarAlarmesLocais } from '../servicos/alarmesLocal';
+import { contarAlarmesLocais, contarPendentesPara } from '../servicos/alarmesLocal';
 import { mensagemDe } from '../servicos/http';
 import { Sessao } from '../tipos';
 import { ALVO, raio, tipografia, useTema } from '../tema';
@@ -41,6 +41,15 @@ import { Campo } from './Campo';
  */
 interface SheetSincronizacaoProps {
   visivel: boolean;
+  /**
+   * Id da conta em que o usuário já está (null = convidado).
+   *
+   * Decide o que o rótulo conta: só o que **falta** naquela conta. No relogin
+   * a cópia adotada no logout está carimbada com o mesmo id e não entra na
+   * conta — antes ela entrava, o botão dizia "entrar e enviar 2 alarmes" para
+   * dois alarmes que já estavam na nuvem, e o envio criava dois duplicados.
+   */
+  contaAtual: string | null;
   /** Quantos alarmes locais serão enviados ao entrar; 0 esconde a contagem. */
   aoFechar: () => void;
   /**
@@ -63,6 +72,7 @@ const BENEFICIOS: { icone: keyof typeof Ionicons.glyphMap; texto: string }[] = [
 
 export function SheetSincronizacao({
   visivel,
+  contaAtual,
   aoFechar,
   aoEntrar,
 }: SheetSincronizacaoProps) {
@@ -86,6 +96,11 @@ export function SheetSincronizacao({
 
   // Só conta os locais quando o sheet abre: a contagem é do que existe AGORA e
   // não pode mudar no meio da digitação.
+  //
+  // `contaAtual` entra na dependência porque o número depende dela: no relogin
+  // o que está carimbado com a conta de destino já está na nuvem e NÃO deve ser
+  // contado. Com `[visivel]` só, o sheet reaberto numa sessão nova continuaria
+  // mostrando a contagem da anterior.
   useEffect(() => {
     if (!visivel) {
       setCarregando(false);
@@ -96,13 +111,19 @@ export function SheetSincronizacao({
     setModoCadastro(true);
     setProgresso(null);
     let ativo = true;
-    contarAlarmesLocais().then((n) => {
+    // Convidado: o rótulo conta o que a conta NOVA vai receber — ou seja,
+    // todos os alarmes do aparelho. Logado: só o que falta naquela conta.
+    const contagem =
+      contaAtual === null
+        ? contarAlarmesLocais()
+        : contarPendentesPara(contaAtual);
+    contagem.then((n) => {
       if (ativo) setQuantosLocais(n);
     });
     return () => {
       ativo = false;
     };
-  }, [visivel]);
+  }, [visivel, contaAtual]);
 
   // Foco programático no título ao abrir: sem isso o VoiceOver abre o sheet
   // lendo o primeiro controle, e o usuário não sabe em que contexto está.

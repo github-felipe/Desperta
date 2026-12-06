@@ -3,11 +3,12 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Alert, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { buscarAlarme } from './src/api/alarmes';
 import { buscarPerfil } from './src/api/auth';
 import { SheetSincronizacao } from './src/componentes/SheetSincronizacao';
+import { resolverAlarmeParaToque } from './src/servicos/resolverAlarme';
 import {
   apagarSessao,
+  existeSessaoSalva,
   lerCacheAlarmes,
   lerSessao,
   salvarSessao,
@@ -19,7 +20,11 @@ import {
   reagendarAlarmeUnico,
   sincronizarAgendaLocal,
 } from './src/servicos/agendaLocal';
-import { adotarComoLocais, contarAlarmesLocais, lerAlarmesLocais } from './src/servicos/alarmesLocal';
+import {
+  adotarComoLocais,
+  contarPendentesPara,
+  lerAlarmesLocais,
+} from './src/servicos/alarmesLocal';
 import {
   enviarParaConta,
   listar as listarAlarmesDe,
@@ -62,7 +67,6 @@ const ANUNCIO_SAIU = 'Você saiu. Seus alarmes continuam neste aparelho.';
 export default function App() {
   const tema = useTema();
   const [sessao, setSessao] = useState<Sessao | null>(null);
-  const [verificando, setVerificando] = useState(true);
   const [alarmeTocando, setAlarmeTocando] = useState<AlarmeTocando | null>(null);
   const [sheetAberto, setSheetAberto] = useState(false);
   const [avisoConta, setAvisoConta] = useState('');
@@ -71,6 +75,13 @@ export default function App() {
   // Sinaliza que o 401 global já derrubou a sessão: o restore não pode
   // ressuscitar a sessão antiga com o usuário do cache.
   const sessaoInvalidada = useRef(false);
+  /**
+   * Lido no INICIALIZADOR do `useState` (síncrono, antes do primeiro commit):
+   * o convidado — sem token salvo — nunca vê o gate `verificando`, porque o
+   * primeiro frame já é a lista. A leitura assíncrona continua no efeito de
+   * restore; ela só confirma/invalida o que este sinal indicou.
+   */
+  const [verificando, setVerificando] = useState(existeSessaoSalva);
 
   useEffect(() => {
     sessaoRef.current = sessao;
@@ -112,24 +123,14 @@ export default function App() {
   }, []);
 
   // Alarme do modo convidado precisa do desafio funcionando antes de qualquer
-  // conta existir: lê do cache local (e, com sessão, revalida pela API).
+  // conta existir: a resolução (servidor → cache → locais) vive em
+  // `servicos/resolverAlarme` para o harness poder afirmá-la — o handler morava
+  // só aqui e nenhuma asserção chegava nele, por isso 34 verdes num app em que o
+  // alarme do convidado tocava sem abrir a tela de desligar.
   const abrirDoAlarme = useCallback(async (alarmeId: string) => {
-    const atual = sessaoRef.current;
-    if (atual) {
-      try {
-        const fresco = await buscarAlarme(atual, alarmeId);
-        if (fresco && !fresco.excluido) {
-          setAlarmeTocando({ alarme: fresco, modoTeste: false });
-          return;
-        }
-      } catch {
-        // segue para o cache
-      }
-    }
-    const emCache = await lerCacheAlarmes();
-    const encontrado = emCache.find((a) => a.id === alarmeId);
-    if (encontrado) {
-      setAlarmeTocando({ alarme: encontrado, modoTeste: false });
+    const resolvido = await resolverAlarmeParaToque(alarmeId, sessaoRef.current);
+    if (resolvido) {
+      setAlarmeTocando({ alarme: resolvido.alarme, modoTeste: false });
     }
   }, []);
 
@@ -194,13 +195,17 @@ export default function App() {
       if (opcoes.invalidarRestore) {
         sessaoInvalidada.current = true;
       }
+      // A conta de onde os alarmes vêm, lida ANTES de zerar a sessão. É ela que
+      // carimba a origem das cópias: sem o carimbo, o próximo login não tem
+      // como saber que estes alarmes já estão na nuvem e os reenvia.
+      const contaId = sessaoRef.current?.usuario.id;
       await apagarSessao();
 
       // Os alarmes que vieram da conta passam a ser do aparelho. Sem esta
       // adoção a tela do convidado abriria vazia depois da queda de sessão, e
       // o usuário veria o despertador de amanhã "sumir" — mesmo com o trigger
       // ainda agendado.
-      await adotarComoLocais(await lerCacheAlarmes());
+      await adotarComoLocais(await lerCacheAlarmes(), contaId);
 
       setAlarmeTocando(null);
       setSessao(null);
@@ -259,12 +264,20 @@ export default function App() {
         // "Seus 0 alarmes estão na nuvem" seria falso e humilhante. O que o
         // usuário quer ouvir é quantos dos seus alarmes estão lá: os criados
         // nesta rodada mais os que já estavam.
+        //
+        // `jaNaConta` conta as cópias carimbadas que o retrato confirmou. Se o
+        // relogin não encontrou nada para confirmar (conta vazia, carimbo
+        // ausente), o total na nuvem é só o que subiu — e um "Seus 0 alarmes
+        // estão na nuvem" aqui seria um anúncio de sucesso vazio, então ele
+        // simplesmente não acontece: o fato de o sheet fechar é a resposta.
         const naNuvem = resultado.enviados + resultado.jaNaConta;
-        AccessibilityInfo.announceForAccessibility(
-          `Sincronizado. Seus ${naNuvem} ${
-            naNuvem === 1 ? 'alarme está' : 'alarmes estão'
-          } na nuvem.`,
-        );
+        if (naNuvem > 0) {
+          AccessibilityInfo.announceForAccessibility(
+            `Sincronizado. Seus ${naNuvem} ${
+              naNuvem === 1 ? 'alarme está' : 'alarmes estão'
+            } na nuvem.`,
+          );
+        }
       }
     } else {
       setSheetAberto(false);
@@ -307,13 +320,33 @@ export default function App() {
   }
 
   // Pendência de envio sobrevive a fechar o app: reavalia na abertura.
+  //
+  // A dependência é `[sessao]`, não `[]`. Com `[]` o efeito lia `sessaoRef`,
+  // que só é preenchido pelo efeito de `[sessao]` — e esse roda DEPOIS do
+  // `await lerSessao()`. No boot com sessão salva o ref ainda era `null`, a faixa
+  // "N alarmes não foram enviados" nunca reaparecia e o usuário ficava sem
+  // caminho na UI para reenviar. Amarrado à sessão, o efeito roda de novo
+  // quando o restore resolve — e também depois de um login, o que é o mesmo
+  // requisito.
+  //
+  // Conta o que falta NAQUELA conta, não todos os locais: a cópia carimbada no
+  // logout já está na nuvem e anunciá-la como "não enviada" seria a mesma
+  // mentira que o rótulo do sheet contava.
   useEffect(() => {
-    contarAlarmesLocais().then((n) => {
-      if (n > 0 && sessaoRef.current) {
+    if (!sessao) {
+      setPendentesEnvio(0);
+      return;
+    }
+    let cancelado = false;
+    contarPendentesPara(sessao.usuario.id).then((n) => {
+      if (!cancelado) {
         setPendentesEnvio(n);
       }
     });
-  }, []);
+    return () => {
+      cancelado = true;
+    };
+  }, [sessao]);
 
   return (
     <SafeAreaProvider>
@@ -352,6 +385,7 @@ export default function App() {
 
         <SheetSincronizacao
           visivel={sheetAberto}
+          contaAtual={sessao ? sessao.usuario.id : null}
           aoFechar={() => setSheetAberto(false)}
           aoEntrar={entrou}
         />

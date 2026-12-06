@@ -128,6 +128,12 @@ export interface ResultadoEnvio {
   jaNaConta: number;
   /** Alarmes que ficaram no aparelho porque o envio falhou. */
   pendentes: number;
+  /**
+   * Quantos POSTs falharam nesta rodada. `pendentes` inclui estes mais os de
+   * carimbo não confirmado; separar os dois deixa a mensagem da UI honesta
+   * ("não subiu" vs "não achamos na conta").
+   */
+  falharam: number;
 }
 
 /**
@@ -136,16 +142,26 @@ export interface ResultadoEnvio {
  * desfazer os dois que já estão na nuvem, e o que falhou continua local (e
  * visível na lista) em vez de sumir.
  *
- * **Antes de postar, consulta a conta.** O POST cria sempre id novo (o backend
- * não é idempotente), então reenviar às cegas a cada login somava +2 por ciclo
- * e estourava o teto de 30 alarmes em ~15 relogins. A comparação é pela
- * assinatura de conteúdo — a mesma identidade que a lista e o logout usam —, e
- * o local que já está na conta simplesmente sai do aparelho em vez de virar
- * uma segunda cópia no servidor.
+ * **Quem é pendente é decidido pelo carimbo `origem_conta`, não pelo conteúdo.**
+ * O POST cria sempre id novo (o backend não é idempotente), então reenviar a
+ * cópia que o logout deixou somava +2 por ciclo e estourava o teto de 30 em ~15
+ * relogins — e o rótulo do sheet mentia, dizendo que 2 alarmes "ainda não
+ * estavam na conta" em todo relogin. Um alarme carimbado com a conta que está
+ * entrando já está lá; um sem carimbo nasceu no aparelho e é pendência de
+ * verdade.
  *
- * A consulta é best-effort: se falhar (offline, servidor fora), cai no
- * comportamento antigo (tenta postar tudo). O POST também vai falhar e os
- * alarmes ficam pendentes no aparelho — o que nunca acontece é perdê-los.
+ * O retrato da conta (`listarAlarmes`) continua sendo tirado ANTES do primeiro
+ * POST e serve a dois propósitos que o carimbo sozinho não cobre:
+ *
+ * 1. o carimbo pode estar velho (o alarme foi excluído em outro aparelho) —
+ *    nesse caso ele volta a ser pendente em vez de sumir do aparelho em
+ *    silêncio;
+ * 2. o que já está na conta sai do aparelho em vez de virar uma segunda cópia
+ *    (é o `jaNaConta` do anúncio).
+ *
+ * A consulta é best-effort: se falhar (offline, servidor fora), o carimbo
+ * decide sozinho e o POST dos pendentes também vai falhar — eles ficam no
+ * aparelho, que é o que nunca pode acontecer de errado.
  *
  * `aoProgredir` é chamado ANTES de cada envio, para a UI mostrar
  * "Enviando {feitos} de {total}…" sem esperar o primeiro retorno.
@@ -154,10 +170,10 @@ export async function enviarParaConta(
   sessao: Sessao,
   aoProgredir?: (feitos: number, total: number) => void,
 ): Promise<ResultadoEnvio> {
+  const contaId = sessao.usuario.id;
   const locais = await lerAlarmesLocais();
-  const total = locais.length;
-  if (total === 0) {
-    return { enviados: 0, jaNaConta: 0, pendentes: 0 };
+  if (locais.length === 0) {
+    return { enviados: 0, jaNaConta: 0, pendentes: 0, falharam: 0 };
   }
 
   // Retrato da conta ANTES do primeiro POST: depois dele o que foi criado
@@ -171,41 +187,60 @@ export async function enviarParaConta(
     }
     contaConsultada = true;
   } catch {
-    // Sem retrato da conta: segue com o envio cego de antes.
+    // Sem retrato da conta: decide só pelo carimbo (o envio dos pendentes
+    // também vai falhar e eles ficam no aparelho).
   }
-  const jaVistas = new Set<string>();
 
-  const restantes: Alarme[] = [];
-  let enviados = 0;
-  let jaNaContaCount = 0;
-  for (let i = 0; i < locais.length; i++) {
-    aoProgredir?.(i, total);
-    const alarme = locais[i];
-    const chave = assinatura(alarme);
-    // Já está na conta (de outro aparelho ou de uma sessão anterior): o
-    // aparelho fica com a versão do servidor, que é a que a lista mostra.
-    //
-    // `jaVistas` cobre o caso de a conta ter DUAS cópias idênticas (já
-    // duplicada antes desta correção): os dois locais correspondentes saem do
-    // aparelho, mas nenhum vira uma terceira cópia no servidor.
-    if (contaConsultada && (naConta.has(chave) || jaVistas.has(chave))) {
-      jaVistas.add(chave);
-      jaNaContaCount += 1;
+  const aEnviar: Alarme[] = [];
+  const jaNaContaLocal: Alarme[] = [];
+  for (const alarme of locais) {
+    const carimbadoAqui = alarme.origem_conta === contaId;
+    if (!carimbadoAqui) {
+      // Nasceu no aparelho (ou veio de outra conta): pendência de verdade.
+      aEnviar.push(alarme);
       continue;
     }
-    jaVistas.add(chave);
+    // Carimbado com esta conta. Confirma no retrato antes de descartar — se o
+    // alarme foi excluído em outro aparelho, o carimbo está velho e ele volta
+    // a ser pendente.
+    if (!contaConsultada || naConta.has(assinatura(alarme))) {
+      jaNaContaLocal.push(alarme);
+      continue;
+    }
+    // Carimbo velho: reenvia como alarme novo, sem o carimbo antigo.
+    aEnviar.push({ ...alarme, origem_conta: undefined });
+  }
+
+  const total = aEnviar.length + jaNaContaLocal.length;
+  const subiram = new Set<string>();
+  const falharam = new Set<string>();
+  let enviados = 0;
+  for (let i = 0; i < aEnviar.length; i++) {
+    aoProgredir?.(i, total);
+    const alarme = aEnviar[i];
     try {
       await criarAlarme(sessao, dadosDe(alarme));
       enviados += 1;
+      subiram.add(alarme.id);
     } catch {
-      restantes.push(alarme);
+      falharam.add(alarme.id);
     }
   }
 
-  // Grava o que sobrou. Se o app morrer no meio, a próxima abertura reavalia e
-  // a faixa de pendência reaparece — o envio nunca "desaparece" em silêncio.
-  await salvarAlarmesLocais(restantes);
-  return { enviados, jaNaConta: jaNaContaCount, pendentes: restantes.length };
+  // Grava o que sobrou. Sai do aparelho o que está confirmado na conta e o que
+  // acabou de subir; fica o que falhou (mesmo id) e o carimbado que o retrato
+  // não confirmou — é pendência de verdade e precisa continuar visível.
+  const confirmados = new Set(jaNaContaLocal.map((a) => a.id));
+  const mantidos = locais.filter((a) => !subiram.has(a.id) && !confirmados.has(a.id));
+  // Se o app morrer no meio, a próxima abertura reavalia e a faixa de pendência
+  // reaparece — o envio nunca "desaparece" em silêncio.
+  await salvarAlarmesLocais(mantidos);
+  return {
+    enviados,
+    jaNaConta: jaNaContaLocal.length,
+    pendentes: mantidos.length,
+    falharam: falharam.size,
+  };
 }
 
 /** Só os campos que o servidor aceita; `id`/`criado_em` são dele. */

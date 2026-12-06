@@ -35,6 +35,16 @@ export interface DesafioConfig {
 export interface Alarme {
   id: string;
   usuario_id: string;
+  /**
+   * Conta de onde este alarme foi ADOTADO (só existe em alarme local).
+   *
+   * O logout copia os alarmes da conta para o aparelho com id novo, e a cópia
+   * perdia a única informação que responde "isto já está na conta?": o dono.
+   * Sem o carimbo, o relogin reenviava tudo, o POST cria id novo e a conta
+   * somava +2 por ciclo até o teto de 30. Vazio/ausente = alarme nascido no
+   * aparelho, que nunca subiu e portanto é pendência de verdade.
+   */
+  origem_conta?: string;
   rotulo: string;
   horario: string; // HH:MM
   dias_semana: DiaSemana[];

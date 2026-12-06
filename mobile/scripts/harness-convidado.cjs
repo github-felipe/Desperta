@@ -93,6 +93,15 @@ const dados = (over = {}) => ({
 });
 const sessao = { token: 'tk', usuario: { id: 'u1', nome: 'QA', email: 'qa@teste.com' } };
 
+/**
+ * Servidor do mock: PERSISTE e cria id novo a cada POST, como o Go. Ficou no
+ * escopo do módulo (e não dentro de um bloco) porque três blocos de asserção
+ * precisam do mesmo estado — e um `const srv` declarado depois do primeiro uso
+ * derrubava a suíte com TDZ antes de qualquer verificação.
+ */
+const srv = [];
+let seqSrv = 0;
+
 (async () => {
   // ===== 1. CRUD sem sessão é local =====
   reset();
@@ -216,6 +225,67 @@ const sessao = { token: 'tk', usuario: { id: 'u1', nome: 'QA', email: 'qa@teste.
   checar('logout: o alarme adotado é agendado (despertador de amanhã sobrevive)',
     r.falhas === 0 && triggers().length > 0, `triggers=${triggers().length} falhas=${r.falhas}`);
 
+  api.listarAlarmes = async () => srv.filter((a) => !a.excluido);
+  api.criarAlarme = async (_s, d) => {
+    const a = { ...d, id: `srv_${++seqSrv}`, usuario_id: 'u1', excluido: false, criado_em: '', atualizado_em: '' };
+    srv.push(a);
+    return a;
+  };
+
+  // ===== 10b. O HANDLER do toque (card F5) =====
+  //
+  // O bloco 9 provou o dado (a adoção cria o local). O card F5 reprovava o
+  // CAMINHO: o handler do App procurava o id só no cache e no convidado o
+  // alarme mora em `alarmesLocal`, que a tela nem copia para o cache. A
+  // resolução agora é uma função de serviço e é ELA que este bloco executa —
+  // não uma reimplementação da lógica na sonda.
+  const resolver = require(path.join(alvo, 'servicos/resolverAlarme.js'));
+  const { salvarCacheAlarmes } = require(path.join(alvo, 'servicos/armazenamento.js'));
+
+  reset(); srv.length = 0; seqSrv = 0;
+  // (a) convidado puro: alarme criado sem conta, cache vazio.
+  const doConvidado = await repo.criar(null, dados({ rotulo: 'Convidado', horario: '06:15' }));
+  checar('F5 (convidado): o toque no alarme local encontra o alarme',
+    Boolean(await resolver.resolverAlarmeParaToque(doConvidado.id, null)),
+    `id=${doConvidado.id}`);
+  const viaFonte = await resolver.resolverAlarmeParaToque(doConvidado.id, null);
+  checar('F5 (convidado): resolve pela fonte LOCAL, não pelo cache',
+    viaFonte && viaFonte.fonte === 'locais', `fonte=${viaFonte && viaFonte.fonte}`);
+
+  // (b) pós-logout: a adoção criou ids `local_*` e o cache continua com os ids
+  // do servidor. É a reentrada que a designer pediu explicitamente.
+  const srvAntes = [
+    { ...dados({ rotulo: 'Da conta', horario: '09:00' }), id: 'srv_p1', usuario_id: 'u1', excluido: false, criado_em: '', atualizado_em: '' },
+  ];
+  await salvarCacheAlarmes(srvAntes);
+  await convidado.adotarComoLocais(srvAntes, sessao.usuario.id);
+  const adotado = (await repo.listar(null)).find((a) => a.rotulo === 'Da conta');
+  const posLogout = await resolver.resolverAlarmeParaToque(adotado.id, null);
+  checar('F5 (pós-logout): o id local_* adotado abre no toque',
+    posLogout && posLogout.alarme.id === adotado.id, `id=${adotado.id} fonte=${posLogout && posLogout.fonte}`);
+  checar('F5 (pós-logout): continua resolvendo id antigo do servidor pelo cache',
+    Boolean(await resolver.resolverAlarmeParaToque('srv_p1', null)));
+
+  // (c) controle negativo: id que não existe em fonte alguma não abre tela.
+  checar('F5 (controle): id desconhecido não abre nada',
+    (await resolver.resolverAlarmeParaToque('local_nao_existe', null)) === null);
+
+  // (d) precedência: com sessão, o dado do servidor ganha do cache.
+  api.buscarAlarme = async (_s, id) => ({ ...dados({ rotulo: 'Fresco' }), id, usuario_id: 'u1', excluido: false, criado_em: '', atualizado_em: '' });
+  await salvarCacheAlarmes([{ ...dados({ rotulo: 'Velho' }), id: 'srv_f', usuario_id: 'u1', excluido: false, criado_em: '', atualizado_em: '' }]);
+  const comSessao = await resolver.resolverAlarmeParaToque('srv_f', sessao);
+  checar('F5 (precedência): com sessão vale a versão do servidor',
+    comSessao && comSessao.fonte === 'servidor' && comSessao.alarme.rotulo === 'Fresco',
+    `fonte=${comSessao && comSessao.fonte} rotulo=${comSessao && comSessao.alarme.rotulo}`);
+
+  // (e) e se o servidor falhar (401/offline)? Cai para o cache em vez de sumir.
+  api.buscarAlarme = async () => { throw new Error('401'); };
+  const offline = await resolver.resolverAlarmeParaToque('srv_f', sessao);
+  checar('F5 (401): servidor falha e o toque ainda abre pelo cache',
+    offline && offline.fonte === 'cache' && offline.alarme.rotulo === 'Velho',
+    `fonte=${offline && offline.fonte}`);
+  delete api.buscarAlarme;
+
   // ===== 10. O par REMOTO×REMOTO: o ciclo sair→entrar completo =====
   //
   // Este é o cenário que faltava aqui — e por isso a suíte dizia "nada duplica"
@@ -228,8 +298,8 @@ const sessao = { token: 'tk', usuario: { id: 'u1', nome: 'QA', email: 'qa@teste.
   //
   // Agora o servidor do mock PERSISTE e o POST cria id novo, como o Go.
   reset();
-  const srv = [];
-  let seqSrv = 0;
+  srv.length = 0;
+  seqSrv = 0;
   api.listarAlarmes = async () => srv.filter((a) => !a.excluido);
   api.criarAlarme = async (_s, d) => {
     const a = { ...d, id: `srv_${++seqSrv}`, usuario_id: 'u1', excluido: false, criado_em: '', atualizado_em: '' };
@@ -246,8 +316,9 @@ const sessao = { token: 'tk', usuario: { id: 'u1', nome: 'QA', email: 'qa@teste.
   checar('ciclo: a conta começa com 2 alarmes', srv.length === 2, `conta=${srv.length}`);
 
   for (let ciclo = 1; ciclo <= 3; ciclo++) {
-    // SAIR: adota o cache como locais (é o que `virarConvidado()` faz).
-    await convidado.adotarComoLocais(JSON.parse(await armazem.get(CHAVE_CACHE)));
+    // SAIR: adota o cache como locais, carimbando a origem (é o que
+    // `virarConvidado()` faz com o id de quem estava logado).
+    await convidado.adotarComoLocais(JSON.parse(await armazem.get(CHAVE_CACHE)), sessao.usuario.id);
     // ENTRAR DE NOVO: o sheet chama `enviarParaConta`.
     const envio = await repo.enviarParaConta(sessao);
     const naConta = (await api.listarAlarmes()).length;
@@ -255,6 +326,10 @@ const sessao = { token: 'tk', usuario: { id: 'u1', nome: 'QA', email: 'qa@teste.
     checar(`ciclo ${ciclo}: relogin NÃO duplica na conta (conta=2, tela=2)`,
       naConta === 2 && naTela === 2,
       `conta=${naConta} tela=${naTela} enviados=${envio.enviados} jaNaConta=${envio.jaNaConta}`);
+    // O rótulo do sheet conta o que FALTA na conta: no relogin, zero.
+    const noSheet = await convidado.contarPendentesPara(sessao.usuario.id);
+    checar(`ciclo ${ciclo}: o botão do sheet NÃO mostra contagem no relogin`,
+      noSheet === 0, `contagem=${noSheet}`);
     await armazem.set(CHAVE_CACHE, JSON.stringify(await api.listarAlarmes()));
   }
   checar('ciclo: nada foi postado de novo (o POST cria id novo — reenviar é duplicar)',
@@ -273,6 +348,66 @@ const sessao = { token: 'tk', usuario: { id: 'u1', nome: 'QA', email: 'qa@teste.
     srv.length === 2 && envioDup.enviados === 0, `registros=${srv.length} enviados=${envioDup.enviados}`);
   checar('conta já duplicada: a lista mostra uma linha só',
     (await repo.listar(sessao)).length === 1, `n=${(await repo.listar(sessao)).length}`);
+
+  // ===== 11. O caminho do card F9: CONVIDADO(2) → criar conta → sair → entrar 3x =====
+  //
+  // O bloco 10 começa logado. Este começa como o produto começa: sem conta. Os
+  // dois alarmes nascem no aparelho, a criação de conta os sobe, e cada ciclo
+  // sair→entrar depois disso não pode postar NADA (o servidor tem 2, o rótulo
+  // do sheet não conta nada, e o total no servidor fica 2).
+  reset();
+  srv.length = 0;
+  seqSrv = 0;
+  await repo.criar(null, dados({ rotulo: 'Convidado A', horario: '07:00' }));
+  await repo.criar(null, dados({ rotulo: 'Convidado B', horario: '08:00' }));
+
+  // O rótulo do sheet, ainda convidado: os 2 nasceram no aparelho, então os 2
+  // são o que a conta nova vai receber.
+  checar('F9: no convidado o rótulo conta os 2 que a conta vai receber',
+    (await convidado.contarPendentesPara(null)) === 2,
+    `contagem=${await convidado.contarPendentesPara(null)}`);
+
+  // CRIAR CONTA: sheet chama `enviarParaConta` com a sessão nova.
+  const criacao = await repo.enviarParaConta(sessao);
+  checar('F9: criar conta sobe os 2 do convidado',
+    criacao.enviados === 2 && srv.length === 2 && criacao.pendentes === 0,
+    `enviados=${criacao.enviados} servidor=${srv.length} pendentes=${criacao.pendentes}`);
+  await armazem.set(CHAVE_CACHE, JSON.stringify(await api.listarAlarmes()));
+
+  const postAposCriacao = seqSrv;
+  for (let ciclo = 1; ciclo <= 3; ciclo++) {
+    await convidado.adotarComoLocais(JSON.parse(await armazem.get(CHAVE_CACHE)), sessao.usuario.id);
+    const locaisAposSair = await repo.listar(null);
+    checar(`F9 ciclo ${ciclo}: a cópia do logout carrega a origem`,
+      locaisAposSair.length === 2 && locaisAposSair.every((a) => a.origem_conta === sessao.usuario.id),
+      `origens=${locaisAposSair.map((a) => a.origem_conta).join(',')}`);
+
+    const envio = await repo.enviarParaConta(sessao);
+    checar(`F9 ciclo ${ciclo}: servidor termina com 2`,
+      (await api.listarAlarmes()).length === 2, `servidor=${(await api.listarAlarmes()).length}`);
+    checar(`F9 ciclo ${ciclo}: zero POST extra (enviados=0)`,
+      envio.enviados === 0, `enviados=${envio.enviados} jaNaConta=${envio.jaNaConta}`);
+    checar(`F9 ciclo ${ciclo}: o botão do sheet não mostra contagem`,
+      (await convidado.contarPendentesPara(sessao.usuario.id)) === 0,
+      `contagem=${await convidado.contarPendentesPara(sessao.usuario.id)}`);
+    checar(`F9 ciclo ${ciclo}: o aparelho fica sem cópia pendente`,
+      (await repo.listar(null)).length === 0, `locais=${(await repo.listar(null)).length}`);
+    await armazem.set(CHAVE_CACHE, JSON.stringify(await api.listarAlarmes()));
+  }
+  checar('F9: 3 ciclos sair→entrar não criaram nenhum registro novo no servidor',
+    srv.length === 2 && seqSrv === postAposCriacao,
+    `servidor=${srv.length} POSTs=${seqSrv} (na criação=${postAposCriacao})`);
+
+  // Controle positivo do carimbo: um alarme NASCIDO no aparelho depois do
+  // relogin continua sendo pendência de verdade e sobe.
+  const novoLocal = await repo.criar(null, dados({ rotulo: 'Nasceu sem conta', horario: '05:00' }));
+  checar('F9 (controle): alarme sem carimbo é contado como pendente',
+    (await convidado.contarPendentesPara(sessao.usuario.id)) === 1,
+    `contagem=${await convidado.contarPendentesPara(sessao.usuario.id)}`);
+  const envioNovo = await repo.enviarParaConta(sessao);
+  checar('F9 (controle): esse alarme sobe normalmente',
+    envioNovo.enviados === 1 && srv.length === 3,
+    `enviados=${envioNovo.enviados} servidor=${srv.length} id=${novoLocal.id}`);
 
   console.log(`\n>>> ${falhas} falha(s)`);
   process.exit(falhas === 0 ? 0 : 1);
