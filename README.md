@@ -1,5 +1,7 @@
 # Desperta
 
+[![CI](https://github.com/github-felipe/Desperta/actions/workflows/ci.yml/badge.svg)](https://github.com/github-felipe/Desperta/actions/workflows/ci.yml)
+
 Aplicativo open-source de despertador com desafios modulares para acordar, construído com **React Native (Expo + TypeScript)** no front-end e **Golang** no back-end, preparado para rodar localmente ou na **AWS (100% Always Free: Lambda + Function URL + DynamoDB)**.
 
 ## Sumário
