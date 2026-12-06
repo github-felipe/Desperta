@@ -1,0 +1,13 @@
+{
+  "name": "som-do-sistema",
+  "version": "0.1.0",
+  "description": "Despertador de verdade: som de alarme do aparelho, tela cheia e loop com o app morto (Android) e AlarmKit (iOS 26+).",
+  "main": "index.ts",
+  "license": "MIT",
+  "author": "Desperta",
+  "homepage": "https://github.com/desperta/desperta",
+  "peerDependencies": {
+    "expo": "*",
+    "react-native": "*"
+  }
+}

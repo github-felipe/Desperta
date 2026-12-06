@@ -1,8 +1,10 @@
 import { AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { Platform } from 'react-native';
+import { pararSomNativo } from './despertadorNativo';
 import { resolverFonteAudio } from './sons';
 
 /**
- * Dono único do som do despertador.
+ * Dono único do som do despertador **para o caminho de notificação**.
  *
  * **Por que este módulo existe** (R-d): o `player` morava dentro de
  * `TelaDesafioAlarme`, e essa tela só monta no
@@ -23,17 +25,23 @@ import { resolverFonteAudio } from './sons';
  *    abrir no toque: não há "handoff" entre dois players, então não existe o
  *    intervalo de silêncio entre o disparo e a tela.
  *
- * **Limite honesto:** isto roda em JS. Com o app vivo (foreground ou
- * background com o processo de pé) o listener de notificação recebida dispara e
- * o loop começa. Com o app **morto** pelo sistema, nenhum JS roda — nem este
- * módulo, nem listener nenhum. Cobrir esse caso exige um serviço de alarme
- * nativo (`setFullScreenIntent` + foreground service), que o
- * `expo-notifications@58` não oferece. Ver o handoff da tarefa.
+ * **Dois donos, nunca os dois.** Com o módulo nativo no binário (Android, iOS
+ * 26+), quem toca é o serviço `mediaPlayback` / o `AlarmKit` — este módulo é
+ * então um ESPELHO: `iniciarSomDoAlarme` não cria player, e `pararSomDoAlarme`
+ * manda o nativo parar. Dois players sobre o mesmo alarme seriam dois toques
+ * sobrepostos, e só um deles obedeceria ao "Desligar".
+ *
+ * **Limite honesto do caminho JS:** isto roda em JS. Com o app vivo
+ * (foreground ou background com o processo de pé) o listener de notificação
+ * recebida dispara e o loop começa. Com o app **morto** pelo sistema, nenhum JS
+ * roda — é o caso que o serviço nativo cobre.
  */
 
 let player: AudioPlayer | null = null;
 /** Som do alarme que está tocando agora, para não recriar player a cada evento. */
 let tocandoDe: string | null = null;
+/** O som do alarme é do serviço nativo (nada a criar/liberar aqui). */
+let donoNativo = false;
 
 /**
  * Liga o modo de áudio do despertador.
@@ -61,14 +69,34 @@ async function ligarModoDeAlarme(): Promise<void> {
  * Começa o som contínuo do despertador. Idempotente: chamar de novo para o
  * mesmo áudio não recria o player nem reinicia a reprodução do zero.
  *
+ * `somPeloNativo = true` quando o alarme foi disparado pelo serviço/`AlarmKit`:
+ * o som já está tocando fora do JS e criar um player aqui daria DOIS toques.
+ * Nesse caso a função só registra o estado, para o "Desligar" saber que há algo
+ * tocando e que parar exige falar com o nativo.
+ *
  * Devolve `true` quando há som tocando — o chamador usa isso para decidir se
  * vale avisar o usuário que o áudio falhou.
  */
-export async function iniciarSomDoAlarme(audio: string): Promise<boolean> {
-  if (tocandoDe === audio && player) {
+export async function iniciarSomDoAlarme(
+  audio: string,
+  somPeloNativo = false,
+): Promise<boolean> {
+  if (somPeloNativo) {
+    if (donoNativo && tocandoDe === audio) {
+      return true;
+    }
+    // Um player do caminho antigo (app atualizado no meio do alarme) não pode
+    // sobreviver: o nativo já está tocando.
+    liberarPlayer();
+    donoNativo = true;
+    tocandoDe = audio;
     return true;
   }
-  pararSomDoAlarme();
+
+  if (tocandoDe === audio && (player || donoNativo)) {
+    return true;
+  }
+  await pararSomDoAlarme();
   await ligarModoDeAlarme();
   try {
     player = createAudioPlayer(resolverFonteAudio(audio));
@@ -76,6 +104,7 @@ export async function iniciarSomDoAlarme(audio: string): Promise<boolean> {
     player.volume = 1.0;
     player.play();
     tocandoDe = audio;
+    donoNativo = false;
     return true;
   } catch {
     player = null;
@@ -84,10 +113,8 @@ export async function iniciarSomDoAlarme(audio: string): Promise<boolean> {
   }
 }
 
-/** Para o som e libera o player. Chamado ao desligar, ao sonear e ao desistir. */
-export function pararSomDoAlarme(): void {
+function liberarPlayer(): void {
   if (!player) {
-    tocandoDe = null;
     return;
   }
   try {
@@ -97,15 +124,39 @@ export function pararSomDoAlarme(): void {
     // Player já liberado pelo sistema: nada a fazer.
   }
   player = null;
+}
+
+/**
+ * Para o som e libera o player. Chamado ao desligar, ao sonear e ao desistir.
+ *
+ * Com o dono nativo, manda o serviço parar (`pararSom`) — e é assíncrono porque
+ * essa chamada atravessa a ponte. A versão síncrona seria uma mentira: o som
+ * continuaria tocando por alguns milissegundos depois do usuário tocar em
+ * "Desligar", e o desfecho às 7h é o que importa.
+ */
+export function pararSomDoAlarme(): void {
+  liberarPlayer();
+  if (donoNativo || Platform.OS === 'android') {
+    // Sem `await`: os chamadores são handlers de UI e de desmonte. O serviço
+    // para em milissegundos, e a alternativa (tela esperando a ponte) seria um
+    // botão que não responde.
+    pararSomNativo().catch(() => {});
+  }
   tocandoDe = null;
+  donoNativo = false;
 }
 
 /** Há som de despertador tocando agora? (a tela usa para não duplicar áudio) */
 export function estaTocando(): boolean {
-  return player !== null;
+  return player !== null || (donoNativo && tocandoDe !== null);
 }
 
 /** Áudio do alarme que está tocando agora (`null` se nenhum). */
 export function audioTocando(): string | null {
   return tocandoDe;
+}
+
+/** O som corrente é do serviço nativo (e não deste player)? */
+export function somEDoNativo(): boolean {
+  return donoNativo;
 }

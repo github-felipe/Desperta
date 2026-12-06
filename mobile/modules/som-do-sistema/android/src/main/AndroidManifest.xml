@@ -1,0 +1,72 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <!--
+    Tela cheia no disparo.
+
+    Android 14+ só CONCEDE esta permissão automaticamente a apps de chamada e de
+    alarme; o Play revoga de quem não se encaixa. Declarar é pré-requisito, não
+    garantia — por isso o módulo consulta
+    `NotificationManager.canUseFullScreenIntent()` antes de prometer tela cheia
+    (`podeAbrirEmTelaCheia`). Sem a consulta, a notificação sairia como heads-up
+    comum e o app acharia que entregou tela cheia.
+  -->
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
+  <!--
+    O som contínuo com o app morto roda num serviço `mediaPlayback`. Sem o par
+    FOREGROUND_SERVICE + FOREGROUND_SERVICE_MEDIA_PLAYBACK o Android 14+ recusa
+    `startForeground` e o despertador fica mudo. (`expo-audio` já declara o base
+    por `enableBackgroundPlayback`; repetir é idempotente no merge.)
+  -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+  <!--
+    WAKE_LOCK: o MediaPlayer precisa manter a CPU acordada enquanto toca. Sem
+    isso o aparelho volta a dormir no meio do alarme — o usuário ouve 3 s de som
+    e o celular silencia.
+  -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <!-- Re-armar o alarme depois de reiniciar: o AlarmManager esquece tudo. -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+  <application>
+    <!--
+      `stopWithTask="false"` é deliberado: fechar a tarefa do app (swipe na
+      recentes) não pode calar um alarme que está tocando.
+
+      Nome TOTALMENTE QUALIFICADO e não `.SomDoAlarmeService`: o manifesto de
+      uma biblioteca é fundido no do app, e o atalho relativo resolveria contra o
+      `package` do manifesto final (`com.anonymous.desperta`), apontando para uma
+      classe que não existe. O build falharia só no merge — longe daqui.
+    -->
+    <service
+      android:name="expo.modules.somdosistema.SomDoAlarmeService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback"
+      android:stopWithTask="false" />
+
+    <!--
+      `exported="false"`: só o PendingIntent do próprio app (AlarmManager) e o
+      sistema (BOOT_COMPLETED, MY_PACKAGE_REPLACED) acionam este receiver. Um
+      receiver exportado aqui seria um "toque o alarme de qualquer um" à
+      disposição de qualquer app instalado.
+    -->
+    <receiver
+      android:name="expo.modules.somdosistema.AlarmeReceiver"
+      android:exported="false"
+      android:enabled="true">
+      <intent-filter>
+        <!-- Disparo e desligamento, enviados pelos nossos PendingIntents. -->
+        <action android:name="expo.modules.somdosistema.TOCAR" />
+        <action android:name="expo.modules.somdosistema.PARAR" />
+        <!-- O sistema reagenda os alarmes depois de reiniciar/atualizar. -->
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+  </application>
+
+</manifest>

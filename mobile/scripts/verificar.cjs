@@ -207,6 +207,32 @@ if (buildDesafioOk) {
 // 4. Contraste do tema (WCAG 1.4.3 / 1.4.11), nos dois temas.
 ok = rodar('Contraste do tema', 'node', ['scripts/verifica-contraste.mjs']) && ok;
 
+// 4a. DESPERTADOR NATIVO (card B1-C/D): o módulo local do Expo é quem entrega
+//     tela cheia, loop com o app morto e o som de alarme DO APARELHO. A sonda lê
+//     o Kotlin/Swift — esta máquina não compila o app (7 GB, OOM-kill duplo) — e
+//     cobra a chamada certa, com o argumento certo, no lugar certo.
+ok = rodar('Despertador nativo: módulo local (Android)', 'node', [
+  'scripts/verifica-despertador-nativo.cjs',
+]) && ok;
+
+// 4a-bis. O módulo Kotlin COMPILA. Sem isto, "o módulo está pronto" seria
+//     afirmação sem prova: erro de tipo, `@Field` ausente e API que não existe
+//     no SDK só apareceriam no build de quem tem RAM. O script roda o
+//     compilador do Kotlin isolado, contra `android.jar` e stubs fiéis do
+//     `expo-modules-core` (o core real exige Gradle/React).
+//     Pula com motivo escrito quando não há `android.jar`/`kotlinc` — pular em
+//     silêncio viraria "verde por omissão".
+ok = rodar('Módulo nativo: compila em Kotlin (gate do prio-1 do Expo)', 'bash', [
+  'scripts/compila-modulo-nativo.sh', path.join(saida, 'modulo-nativo'),
+]) && ok;
+
+// 4a-ter. CONTROLE NEGATIVO do gate acima. Um verificador que nunca fica
+//     vermelho não é verificador: muta o módulo numa cópia e exige que o gate
+//     acuse cada requisito (tela cheia, som de alarme no canal, loop).
+ok = rodar('Módulo nativo: o gate morde (controle negativo)', 'node', [
+  'scripts/controle-negativo-modulo.cjs',
+]) && ok;
+
 // 4b. O som ESCOLHIDO tem de existir como arquivo no aparelho. `SoundResolver`
 //     cai para o som padrão do sistema SEM erro quando o nome não está em
 //     res/raw, então um app.json sem o array `sounds` deixa o "som do alarme"

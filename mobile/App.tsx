@@ -22,6 +22,7 @@ import {
   sincronizarAgendaLocal,
 } from './src/servicos/agendaLocal';
 import { iniciarSomDoAlarme, pararSomDoAlarme } from './src/servicos/alarmeSonoro';
+import { alarmeTocandoNoNativo, donoDoAgendamento } from './src/servicos/despertadorNativo';
 import {
   adotarComoLocais,
   contarPendentesPara,
@@ -175,10 +176,18 @@ export default function App() {
 
       // O som precisa do alarme inteiro (áudio escolhido), não só do id — daí
       // resolver pela mesma porta do toque: servidor → cache → locais.
+      //
+      // `somPeloNativo`: com o módulo no binário, quem toca é o serviço
+      // `mediaPlayback` (Android) ou o `AlarmKit` (iOS 26+). Criar um player em
+      // JS daria DOIS toques sobre o mesmo alarme, e o "Desligar" da tela só
+      // silenciaria um deles.
       resolverAlarmeParaToque(alarmeId, sessaoRef.current)
         .then((resolvido) => {
           if (!resolvido) return;
-          iniciarSomDoAlarme(resolvido.alarme.audio).catch(() => {});
+          iniciarSomDoAlarme(
+            resolvido.alarme.audio,
+            donoDoAgendamento() === 'nativo',
+          ).catch(() => {});
           reagendarAlarmeUnico(resolvido.alarme).catch(() => {});
         })
         .catch(() => {});

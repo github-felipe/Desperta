@@ -371,9 +371,22 @@ function resetar() {
         canal.audioAttributes.contentType === 4,
       `audioAttributes=${JSON.stringify(canal.audioAttributes)}`,
     );
+    /**
+     * Som do canal.
+     *
+     * `system_alarm` é o único som SEM arquivo nosso: o canal dele deve apontar
+     * para a URI simbólica do alarme do aparelho, criada pelo módulo nativo. Este
+     * harness roda sem o módulo, então o caminho exercitado é a DEGRADAÇÃO — e
+     * degradar com o toque embutido é o comportamento correto (som audível em vez
+     * de silêncio). A exigência de que o caminho nativo use
+     * `content://settings/system/alarm_alert` é medida por
+     * `verifica-despertador-nativo.cjs`, que lê o Kotlin: uma sonda de JS não
+     * pode provar o que uma função nativa devolve.
+     */
+    const esperado = ARQUIVO_DOS_SONS[som.id] ?? ARQUIVO_DOS_SONS.padrao;
     checar(
-      `R-b  canal de '${som.id}' aponta para o arquivo '${ARQUIVO_DOS_SONS[som.id]}'`,
-      canal.sound === ARQUIVO_DOS_SONS[som.id],
+      `R-b  canal de '${som.id}' aponta para ${som.arquivo === null ? 'o toque embutido (degradação: sem módulo nativo)' : `'${esperado}'`}`,
+      canal.sound === esperado,
       `sound=${JSON.stringify(canal.sound)}`,
     );
   }
