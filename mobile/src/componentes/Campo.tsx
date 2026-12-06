@@ -1,33 +1,43 @@
-import { StyleSheet, Text, TextInput, TextInputProps, View } from 'react-native';
-import { useTema } from '../tema';
+import { forwardRef } from 'react';
+import {
+  StyleSheet,
+  Text,
+  TextInput,
+  type TextInputInstance,
+  type TextInputProps,
+  View,
+} from 'react-native';
+import { ALVO, raio, tipografia, useTema } from '../tema';
 
 interface CampoProps extends TextInputProps {
   rotulo: string;
   /** Texto de apoio permanente (não é erro). */
   ajuda?: string;
-  /** Mensagem de erro; substitui a ajuda em vez de empilhar. */
-  erro?: string;
 }
 
-export function Campo({ rotulo, ajuda, erro, editable = true, ...resto }: CampoProps) {
+/**
+ * Campo de formulário com rótulo, ajuda opcional e borda de controle acessível.
+ * `ref` aponta para o `TextInput` (usado para focar o campo com erro).
+ */
+export const Campo = forwardRef<TextInputInstance, CampoProps>(function Campo(
+  { rotulo, ajuda, editable = true, ...resto },
+  ref,
+) {
   const tema = useTema();
-  const temErro = Boolean(erro);
 
   return (
     <View style={styles.campo}>
-      <Text style={[styles.rotulo, { color: temErro ? tema.perigoTexto : tema.textoSecundario }]}>
-        {rotulo}
-      </Text>
+      <Text style={[styles.rotulo, { color: tema.textoSecundario }]}>{rotulo}</Text>
       <TextInput
-        // O rótulo visível é o nome acessível; o placeholder não serve como tal.
+        ref={ref}
         accessibilityLabel={rotulo}
         style={[
           styles.entrada,
           {
             backgroundColor: editable ? tema.superficie : tema.superficieSecundaria,
-            // bordaControle (>=3:1) e não `borda` (~1,2:1): é o único delimite
-            // visual do campo, então cai em WCAG 1.4.11.
-            borderColor: temErro ? tema.perigoTexto : tema.bordaControle,
+            // bordaControle (>=3:1) e nao `borda` (1,2:1): e o unico limite visual
+            // de um componente interativo, entao cai em WCAG 1.4.11.
+            borderColor: editable ? tema.bordaControle : tema.borda,
             color: editable ? tema.texto : tema.textoSecundario,
           },
         ]}
@@ -35,40 +45,32 @@ export function Campo({ rotulo, ajuda, erro, editable = true, ...resto }: CampoP
         editable={editable}
         {...resto}
       />
-      {temErro ? (
-        <Text
-          accessibilityLiveRegion="polite"
-          accessibilityRole="alert"
-          style={[styles.mensagem, { color: tema.perigoTexto }]}
-        >
-          {erro}
-        </Text>
-      ) : ajuda ? (
-        <Text style={[styles.mensagem, { color: tema.textoSecundario }]}>{ajuda}</Text>
+      {ajuda ? (
+        <Text style={[styles.ajuda, { color: tema.textoSecundario }]}>{ajuda}</Text>
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   campo: {
     marginBottom: 16,
   },
   rotulo: {
-    fontSize: 13,
+    fontSize: tipografia.apoio,
     fontWeight: '500',
     marginBottom: 6,
   },
   entrada: {
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: raio.md,
     paddingHorizontal: 12,
     paddingVertical: 12,
-    fontSize: 16,
-    minHeight: 48,
+    fontSize: tipografia.entrada,
+    minHeight: ALVO,
   },
-  mensagem: {
-    fontSize: 12,
+  ajuda: {
+    fontSize: tipografia.micro,
     marginTop: 6,
   },
 });

@@ -1,5 +1,5 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
-import { useTema } from '../tema';
+import { ALVO, raio, tipografia, useTema } from '../tema';
 
 type Variante = 'primario' | 'secundario' | 'perigo';
 
@@ -9,6 +9,8 @@ interface BotaoProps {
   variante?: Variante;
   carregando?: boolean;
   desabilitado?: boolean;
+  /** Descrição para leitor de tela quando o rótulo sozinho não basta. */
+  acessibilidadeRotulo?: string;
 }
 
 export function Botao({
@@ -17,11 +19,10 @@ export function Botao({
   variante = 'primario',
   carregando = false,
   desabilitado = false,
+  acessibilidadeRotulo,
 }: BotaoProps) {
   const tema = useTema();
 
-  // Branco sobre `perigo` (#DC2626) = 4,83:1 nos dois temas: esta é a única
-  // cor literal que sobra, porque `perigo` é preenchimento, não texto.
   const cores: Record<Variante, { fundo: string; texto: string }> = {
     primario: { fundo: tema.acento, texto: tema.acentoTexto },
     secundario: { fundo: tema.superficieSecundaria, texto: tema.texto },
@@ -31,9 +32,9 @@ export function Botao({
   const cor = cores[variante];
   const travado = carregando || desabilitado;
 
-  // Desabilitado troca a COR, não a opacidade do container: opacidade derruba
-  // o contraste do rótulo junto com o fundo. Com superficieSecundaria +
-  // textoSecundario o par fica em 4,86:1 (escuro) / 5,02:1 (claro).
+  // Desabilitado troca a COR, não a opacidade do container: opacidade derruba o
+  // contraste do rótulo junto com o fundo. superficieSecundaria + textoSecundario
+  // mantém o par acima de 4,5:1 nos dois temas.
   const fundoEfetivo = travado && !carregando ? tema.superficieSecundaria : cor.fundo;
   const textoEfetivo = travado && !carregando ? tema.textoSecundario : cor.texto;
 
@@ -42,7 +43,7 @@ export function Botao({
       onPress={aoTocar}
       disabled={travado}
       accessibilityRole="button"
-      accessibilityLabel={rotulo}
+      accessibilityLabel={acessibilidadeRotulo ?? rotulo}
       accessibilityState={{ disabled: travado, busy: carregando }}
       pressRetentionOffset={{ top: 20, left: 20, right: 20, bottom: 30 }}
       style={({ pressed }) => [
@@ -62,15 +63,15 @@ export function Botao({
 const styles = StyleSheet.create({
   botao: {
     // minHeight, nunca height: a 200% de fonte o rótulo precisa crescer.
-    minHeight: 48,
+    minHeight: ALVO,
     paddingHorizontal: 16,
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: raio.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
   rotulo: {
-    fontSize: 15,
+    fontSize: tipografia.corpo,
     fontWeight: '600',
     textAlign: 'center',
   },

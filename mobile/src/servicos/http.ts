@@ -13,9 +13,8 @@ interface Opcoes {
 /**
  * Erro de requisição com o status HTTP preservado.
  *
- * A versão anterior lançava `Error` puro, então quem chamava não conseguia
- * distinguir "sessão expirada" de "API fora do ar" nem de "validação" — daí o
- * app nunca deslogar num 401: só exibia a mensagem e seguia com sessão zumbi.
+ * `Error` puro não distingue "sessão expirada" de "API fora do ar" nem de
+ * "validação" — daí o app exibir a mensagem e seguir com sessão zumbi.
  */
 export class ErroApi extends Error {
   readonly status: number;
@@ -32,33 +31,26 @@ export function ehSessaoExpirada(erro: unknown): boolean {
   return erro instanceof ErroApi && erro.status === 401;
 }
 
-type OuvinteSessaoExpirada = () => void;
-const ouvintesSessaoExpirada = new Set<OuvinteSessaoExpirada>();
-
 /**
- * Assina o "token morreu" num ponto só. O `App` registra um handler que apaga a
- * sessão e volta ao login; qualquer chamada autenticada que receba 401 dispara
- * isso, sem cada tela precisar tratar.
+ * Chamado quando uma requisição autenticada recebe 401. O App registra aqui o
+ * logout automático — o token morreu num ponto só, sem cada tela tratar.
  */
-export function aoExpirarSessao(ouvinte: OuvinteSessaoExpirada): () => void {
-  ouvintesSessaoExpirada.add(ouvinte);
-  return () => ouvintesSessaoExpirada.delete(ouvinte);
+let aoExpirarSessao: (() => void) | null = null;
+
+export function registrarExpiraSessao(callback: (() => void) | null): void {
+  aoExpirarSessao = callback;
 }
 
-function avisarSessaoExpirada(): void {
-  for (const ouvinte of ouvintesSessaoExpirada) {
-    try {
-      ouvinte();
-    } catch {
-      // Um handler com defeito não pode derrubar a requisição original.
-    }
-  }
-}
+/** Mensagem de configuração não é para o usuário final: o detalhe vai ao log. */
+const ERRO_CONFIG = 'Falha interna do aplicativo. Reinstale ou fale com o suporte.';
+const ERRO_TRANSPORTE = 'Não foi possível falar com o servidor. Verifique sua conexão.';
+const ERRO_GENERICO = 'Não foi possível falar com o servidor. Tente de novo em instantes.';
 
 // Função central de comunicação HTTP com a API Go.
 export async function requisicao<T>(caminho: string, opcoes: Opcoes = {}): Promise<T> {
   if (!API_URL) {
-    throw new Error('EXPO_PUBLIC_API_URL não definida: confira o arquivo mobile/.env');
+    console.error('EXPO_PUBLIC_API_URL não definida: confira o arquivo mobile/.env');
+    throw new ErroApi(ERRO_CONFIG, 0);
   }
 
   const cabecalhos: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -66,24 +58,32 @@ export async function requisicao<T>(caminho: string, opcoes: Opcoes = {}): Promi
     cabecalhos.Authorization = `Bearer ${opcoes.token}`;
   }
 
-  const resposta = await fetch(API_URL + caminho, {
-    method: opcoes.metodo ?? 'GET',
-    headers: cabecalhos,
-    body: opcoes.corpo ? JSON.stringify(opcoes.corpo) : undefined,
-    signal: opcoes.sinal,
-  });
+  let resposta: Response;
+  try {
+    resposta = await fetch(API_URL + caminho, {
+      method: opcoes.metodo ?? 'GET',
+      headers: cabecalhos,
+      body: opcoes.corpo ? JSON.stringify(opcoes.corpo) : undefined,
+      signal: opcoes.sinal,
+    });
+  } catch (e) {
+    // Aborto proposital não é falha de rede: quem chamou precisa distinguir.
+    if (ehAborto(e)) {
+      throw e;
+    }
+    // Erro de transporte (sem rede, DNS, servidor fora do ar).
+    throw new ErroApi(ERRO_TRANSPORTE, 0);
+  }
 
   const dados = await resposta.json().catch(() => ({}) as Record<string, unknown>);
 
   if (resposta.status === 401 && opcoes.token) {
-    avisarSessaoExpirada();
-    throw new ErroApi('Sessão expirada. Entre novamente.', 401);
+    aoExpirarSessao?.();
+    throw new ErroApi('Sua sessão expirou. Entre de novo para continuar.', 401);
   }
   if (!resposta.ok) {
     const mensagem =
-      typeof dados.error === 'string' && dados.error
-        ? dados.error
-        : `Erro ${resposta.status} ao chamar a API.`;
+      typeof dados.error === 'string' && dados.error ? dados.error : ERRO_GENERICO;
     throw new ErroApi(mensagem, resposta.status);
   }
 

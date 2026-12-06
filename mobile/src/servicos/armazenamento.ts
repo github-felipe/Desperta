@@ -5,13 +5,19 @@ import { Alarme } from '../tipos';
 
 const CHAVE_SESSAO = 'desperta_sessao';
 const CHAVE_CACHE_ALARMES = 'desperta_alarmes_cache';
-const CHAVE_SONECAS = 'desperta_sonecas_usadas';
+const PREFIXO_SONECAS = 'desperta_sonecas';
+/**
+ * Formato antigo: um mapa plano `{alarmeId: {usadas, ciclo}}` sob uma chave só.
+ * Mantido apenas para limpeza — a leitura é migrada em `lerSonecasUsadas`.
+ */
+const CHAVE_SONECAS_LEGADO = 'desperta_sonecas_usadas';
 
 // No celular, o SecureStore guarda o JWT no cofre do sistema (Keychain / Keystore).
-// Na web, cai no localStorage apenas para testes locais.
+// Na web, o app NÃO persiste a sessão: tinha ido para localStorage (legível por
+// XSS e viva além do refresh); agora fica só em memória do processo, então um F5
+// pede login de novo — o comportamento seguro para um token.
 export async function salvarSessao(valor: string): Promise<void> {
   if (Platform.OS === 'web') {
-    localStorage.setItem(CHAVE_SESSAO, valor);
     return;
   }
   await SecureStore.setItemAsync(CHAVE_SESSAO, valor);
@@ -19,14 +25,19 @@ export async function salvarSessao(valor: string): Promise<void> {
 
 export async function lerSessao(): Promise<string | null> {
   if (Platform.OS === 'web') {
-    return localStorage.getItem(CHAVE_SESSAO);
+    return null;
   }
   return SecureStore.getItemAsync(CHAVE_SESSAO);
 }
 
 export async function apagarSessao(): Promise<void> {
   if (Platform.OS === 'web') {
-    localStorage.removeItem(CHAVE_SESSAO);
+    // Limpa resíduo de versões que gravavam em localStorage.
+    try {
+      localStorage.removeItem(CHAVE_SESSAO);
+    } catch {
+      // Ambiente web sem localStorage: nada a limpar.
+    }
     return;
   }
   await SecureStore.deleteItemAsync(CHAVE_SESSAO);
@@ -49,65 +60,95 @@ export async function lerCacheAlarmes(): Promise<Alarme[]> {
   }
 }
 
-/**
- * Contador de sonecas por alarme, persistido no aparelho.
- *
- * A versão anterior guardava o número só em `useState` dentro da tela do
- * desafio: a cada soneca a tela desmontava e o contador voltava ao valor cheio,
- * tornando o limite configurado decorativo (sonecas infinitas — derruba a
- * proposta do produto). Fica persistido para sobreviver a remontagem **e** a
- * o app ser morto pelo sistema no meio do desafio.
- *
- * O contador vale por "ciclo": é zerado quando o alarme dispara de verdade.
- */
-type SonecasUsadas = Record<string, { usadas: number; ciclo: string }>;
+// --- Contagem de sonecas do dia ---------------------------------------------
+// Vive no armazenamento (não no estado da tela): matar o app no meio do alarme
+// não pode devolver sonecas infinitas na próxima abertura. Uma chave por
+// alarme — a chave única anterior serializava todos os alarmes numa escrita
+// só e duas sonecas simultâneas perdiam uma contagem.
 
-/** Identifica o ciclo de um alarme — um dia civil basta, já que ele dispara 1x por dia. */
-function cicloAtual(referencia = new Date()): string {
-  return `${referencia.getFullYear()}-${String(referencia.getMonth() + 1).padStart(2, '0')}-${String(
-    referencia.getDate(),
-  ).padStart(2, '0')}`;
+interface SonecasDoDia {
+  dia: string;
+  usadas: number;
 }
 
-async function lerSonecas(): Promise<SonecasUsadas> {
+function chaveSonecas(alarmeId: string): string {
+  return `${PREFIXO_SONECAS}:${alarmeId}`;
+}
+
+/** Data local no formato AAAA-MM-DD (o dia em que o alarme tocou). */
+export function diaLocal(agora: Date = new Date()): string {
+  const ano = agora.getFullYear();
+  const mes = String(agora.getMonth() + 1).padStart(2, '0');
+  const dia = String(agora.getDate()).padStart(2, '0');
+  return `${ano}-${mes}-${dia}`;
+}
+
+/** Lê o contador legado (formato de mapa plano) para um alarme, se ainda existir. */
+async function lerLegado(alarmeId: string): Promise<number> {
   try {
-    const bruto = await AsyncStorage.getItem(CHAVE_SONECAS);
+    const bruto = await AsyncStorage.getItem(CHAVE_SONECAS_LEGADO);
     if (!bruto) {
-      return {};
+      return 0;
     }
-    const dados = JSON.parse(bruto) as unknown;
-    return dados && typeof dados === 'object' ? (dados as SonecasUsadas) : {};
+    const dados = JSON.parse(bruto) as Record<string, { usadas?: number; ciclo?: string }>;
+    const entrada = dados?.[alarmeId];
+    if (!entrada || entrada.ciclo !== diaLocal()) {
+      return 0;
+    }
+    return Number.isFinite(entrada.usadas) ? Number(entrada.usadas) : 0;
   } catch {
-    return {};
-  }
-}
-
-/** Quantas sonecas já foram usadas neste ciclo do alarme. */
-export async function lerSonecasUsadas(alarmeId: string): Promise<number> {
-  const todas = await lerSonecas();
-  const entrada = todas[alarmeId];
-  if (!entrada || entrada.ciclo !== cicloAtual()) {
     return 0;
   }
-  return entrada.usadas;
 }
 
-/** Registra uma soneca usada e devolve o novo total. */
+export async function lerSonecasUsadas(alarmeId: string): Promise<number> {
+  try {
+    const bruto = await AsyncStorage.getItem(chaveSonecas(alarmeId));
+    if (bruto) {
+      const dados = JSON.parse(bruto) as SonecasDoDia;
+      if (dados.dia !== diaLocal()) {
+        return 0;
+      }
+      return Number.isFinite(dados.usadas) ? dados.usadas : 0;
+    }
+  } catch {
+    // Cai para o formato legado.
+  }
+  return lerLegado(alarmeId);
+}
+
+/** Registra uma soneca usada e devolve o novo total do dia. */
 export async function registrarSonecaUsada(alarmeId: string): Promise<number> {
-  const todas = await lerSonecas();
-  const ciclo = cicloAtual();
-  const anterior = todas[alarmeId];
-  const usadas = (anterior && anterior.ciclo === ciclo ? anterior.usadas : 0) + 1;
-  todas[alarmeId] = { usadas, ciclo };
-  await AsyncStorage.setItem(CHAVE_SONECAS, JSON.stringify(todas));
+  const atual = await lerSonecasUsadas(alarmeId);
+  const usadas = atual + 1;
+  const dados: SonecasDoDia = { dia: diaLocal(), usadas };
+  await AsyncStorage.setItem(chaveSonecas(alarmeId), JSON.stringify(dados));
   return usadas;
 }
 
-/** Zera o contador — chamado no disparo real do alarme (novo ciclo). */
-export async function zerarSonecas(alarmeId: string): Promise<void> {
-  const todas = await lerSonecas();
-  if (todas[alarmeId]) {
-    delete todas[alarmeId];
-    await AsyncStorage.setItem(CHAVE_SONECAS, JSON.stringify(todas));
+/** Zera a contagem do dia (usado quando o usuário resolve o alarme). */
+export async function limparSonecas(alarmeId: string): Promise<void> {
+  await AsyncStorage.removeItem(chaveSonecas(alarmeId));
+  // Remove também a entrada do formato antigo, senão o contador "volta" na
+  // primeira leitura depois do reset.
+  try {
+    const bruto = await AsyncStorage.getItem(CHAVE_SONECAS_LEGADO);
+    if (bruto) {
+      const dados = JSON.parse(bruto) as Record<string, unknown>;
+      if (dados && Object.prototype.hasOwnProperty.call(dados, alarmeId)) {
+        delete dados[alarmeId];
+        await AsyncStorage.setItem(CHAVE_SONECAS_LEGADO, JSON.stringify(dados));
+      }
+    }
+  } catch {
+    // Sem formato legado: nada a limpar.
   }
+}
+
+/**
+ * Nome histórico do reset de contagem, mantido porque é chamado no disparo
+ * real do alarme (novo ciclo). É o mesmo efeito de `limparSonecas`.
+ */
+export async function zerarSonecas(alarmeId: string): Promise<void> {
+  await limparSonecas(alarmeId);
 }

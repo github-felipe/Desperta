@@ -434,10 +434,13 @@ function reset() {
   const soSegunda = alarme({ id: 'seg', horario: '09:00', dias_semana: ['seg'] });
   const diarioTarde = alarme({ id: 'diario', horario: '07:30', dias_semana: ['seg','ter','qua','qui','sex'] });
   const escolhido = fmt.proximoAlarme([soSegunda, diarioTarde], terca);
+  // `proximoAlarme` devolve o alarme E o instante (`ProximoAlarme`) desde a
+  // consolidação com o braço de aceite — o cabeçalho usa `quando` para dizer
+  // "Hoje"/"Amanhã" sem recalcular.
   checar(
     'próximo: numa terça, o alarme diário das 07:30 de quarta vence o de segunda',
-    escolhido && escolhido.id === 'diario',
-    `escolhido=${escolhido && escolhido.id}`,
+    escolhido && escolhido.alarme.id === 'diario',
+    `escolhido=${escolhido && escolhido.alarme.id}`,
   );
   const instanteSeg = fmt.proximoDisparo(soSegunda, terca);
   checar('próximo: alarme só de segunda aponta para a segunda seguinte', instanteSeg.getDay() === 1, `dia=${instanteSeg.getDay()} (${instanteSeg.toDateString()})`);

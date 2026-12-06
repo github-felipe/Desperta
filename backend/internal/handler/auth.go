@@ -78,6 +78,12 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		escreverErro(w, http.StatusBadRequest, "E-mail invalido.")
 		return
 	}
+	// Politica adicional ao ParseAddress: so ASCII. "josé@exemplo.com" passaria
+	// no parser e seria gravado, mas diverge de fluxos que normalizam IDN.
+	if err := model.ValidarEmailAceito(email); err != nil {
+		escreverErro(w, http.StatusBadRequest, "E-mail invalido.")
+		return
+	}
 	if len(req.Senha) < 6 || len(req.Senha) > 72 {
 		escreverErro(w, http.StatusBadRequest, "A senha deve ter entre 6 e 72 caracteres.")
 		return

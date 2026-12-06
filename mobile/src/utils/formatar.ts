@@ -1,25 +1,28 @@
 import { Alarme, DiaSemana } from '../tipos';
 
-/**
- * Dias na ordem de exibição. `curto` é o glifo do chip ("D", "S"…), `rotulo` é
- * a forma abreviada usada em resumos ("Seg") e `rotuloLongo` é o nome por
- * extenso que o leitor de tela anuncia — o chip mostra uma letra só, que seria
- * lida como "S" sem dizer de qual dia se trata.
- */
-export const DIAS_ORDENADOS: {
-  chave: DiaSemana;
-  curto: string;
-  rotulo: string;
-  rotuloLongo: string;
-}[] = [
-  { chave: 'dom', curto: 'D', rotulo: 'Dom', rotuloLongo: 'Domingo' },
-  { chave: 'seg', curto: 'S', rotulo: 'Seg', rotuloLongo: 'Segunda-feira' },
-  { chave: 'ter', curto: 'T', rotulo: 'Ter', rotuloLongo: 'Terça-feira' },
-  { chave: 'qua', curto: 'Q', rotulo: 'Qua', rotuloLongo: 'Quarta-feira' },
-  { chave: 'qui', curto: 'Q', rotulo: 'Qui', rotuloLongo: 'Quinta-feira' },
-  { chave: 'sex', curto: 'S', rotulo: 'Sex', rotuloLongo: 'Sexta-feira' },
-  { chave: 'sab', curto: 'S', rotulo: 'Sáb', rotuloLongo: 'Sábado' },
+export const DIAS_ORDENADOS: { chave: DiaSemana; curto: string; rotulo: string }[] = [
+  { chave: 'dom', curto: 'D', rotulo: 'Dom' },
+  { chave: 'seg', curto: 'S', rotulo: 'Seg' },
+  { chave: 'ter', curto: 'T', rotulo: 'Ter' },
+  { chave: 'qua', curto: 'Q', rotulo: 'Qua' },
+  { chave: 'qui', curto: 'Q', rotulo: 'Qui' },
+  { chave: 'sex', curto: 'S', rotulo: 'Sex' },
+  { chave: 'sab', curto: 'S', rotulo: 'Sáb' },
 ];
+
+/** Nome por extenso do dia — o chip mostra só a inicial, o leitor de tela não pode. */
+export const DIAS_EXTENSO: Record<DiaSemana, string> = {
+  dom: 'Domingo',
+  seg: 'Segunda-feira',
+  ter: 'Terça-feira',
+  qua: 'Quarta-feira',
+  qui: 'Quinta-feira',
+  sex: 'Sexta-feira',
+  sab: 'Sábado',
+};
+
+/** Índice de `Date.getDay()` (0 = domingo) para a chave do modelo. */
+const CHAVE_POR_DIA: DiaSemana[] = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
 
 export function formatarDiasResumo(dias: DiaSemana[]): string {
   if (dias.length === 0) {
@@ -53,68 +56,102 @@ export function dateParaHorario(data: Date): string {
   return `${h}:${m}`;
 }
 
+function proximaDataUnica(horario: string, agora: Date): Date | null {
+  const [h, m] = horario.split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) {
+    return null;
+  }
+  const alvo = new Date(agora);
+  alvo.setHours(h, m, 0, 0);
+  if (alvo <= agora) {
+    alvo.setDate(alvo.getDate() + 1);
+  }
+  return alvo;
+}
+
 /**
- * Próximo alarme a tocar de verdade.
+ * Próximo instante real em que o alarme toca, a partir de `agora`.
  *
- * A versão anterior ordenava por `horario.localeCompare` — só o HH:MM, sem
- * olhar `dias_semana` nem a hora atual. Numa terça à tarde, um alarme "só
- * segunda" aparecia como "Próximo" se tivesse o menor horário, mesmo tendo
- * mais de 5 dias até disparar.
- *
- * Aqui cada alarme tem seu próximo instante calculado (mesma regra do
- * agendamento: horário local do aparelho; `dias_semana` vazio = ocorrência
- * única) e vence o menor deles.
+ * - Alarme sem dias é "uma vez": a próxima ocorrência é hoje (se o horário
+ *   ainda não passou) ou amanhã.
+ * - Alarme recorrente é o primeiro dos seus dias da semana cujo horário ainda
+ *   não passou, ao longo dos próximos 7 dias.
  */
-export function proximoDisparo(alarme: Alarme, referencia = new Date()): Date | null {
-  if (!alarme.ativo || alarme.excluido) {
-    return null;
-  }
-
-  const [hStr, mStr] = alarme.horario.split(':');
-  const hour = Number(hStr);
-  const minute = Number(mStr);
-  if (!Number.isFinite(hour) || !Number.isFinite(minute)) {
-    return null;
-  }
-
+export function proximaOcorrencia(alarme: Alarme, agora: Date = new Date()): Date | null {
   if (alarme.dias_semana.length === 0) {
-    const unico = new Date(referencia);
-    unico.setHours(hour, minute, 0, 0);
-    if (unico <= referencia) {
-      unico.setDate(unico.getDate() + 1);
-    }
-    return unico;
+    return proximaDataUnica(alarme.horario, agora);
   }
-
-  // 8 dias cobrem qualquer combinação de dias da semana a partir de hoje.
-  for (let adiante = 0; adiante < 8; adiante++) {
-    const candidato = new Date(referencia);
-    candidato.setDate(candidato.getDate() + adiante);
-    candidato.setHours(hour, minute, 0, 0);
-    if (candidato <= referencia) {
+  const [h, m] = alarme.horario.split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) {
+    return null;
+  }
+  for (let offset = 0; offset <= 7; offset++) {
+    const candidato = new Date(agora);
+    candidato.setDate(agora.getDate() + offset);
+    candidato.setHours(h, m, 0, 0);
+    if (candidato <= agora) {
       continue;
     }
-    const chave: DiaSemana = (
-      ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'] as DiaSemana[]
-    )[candidato.getDay()];
-    if (alarme.dias_semana.includes(chave)) {
+    if (alarme.dias_semana.includes(CHAVE_POR_DIA[candidato.getDay()])) {
       return candidato;
     }
   }
   return null;
 }
 
-export function proximoAlarme(alarmes: Alarme[], referencia = new Date()): Alarme | null {
-  let melhor: Alarme | null = null;
-  let melhorInstante = Number.POSITIVE_INFINITY;
+export interface ProximoAlarme {
+  alarme: Alarme;
+  /** Instante real do próximo disparo. */
+  quando: Date;
+}
 
-  for (const alarme of alarmes) {
-    const instante = proximoDisparo(alarme, referencia);
-    if (instante && instante.getTime() < melhorInstante) {
-      melhor = alarme;
-      melhorInstante = instante.getTime();
+/**
+ * Alarme que vai tocar primeiro. Ordena pelo instante real (dias da semana +
+ * horário vs. agora), não pela string "HH:MM" — senão um alarme de segunda
+ * 09:00 apareceria como "próximo" num sábado só por ter horário menor.
+ */
+export function proximoAlarme(alarmes: Alarme[], agora: Date = new Date()): ProximoAlarme | null {
+  const ativos = alarmes.filter((a) => a.ativo && !a.excluido);
+  let melhor: ProximoAlarme | null = null;
+  for (const alarme of ativos) {
+    const quando = proximaOcorrencia(alarme, agora);
+    if (!quando) {
+      continue;
+    }
+    if (!melhor || quando.getTime() < melhor.quando.getTime()) {
+      melhor = { alarme, quando };
     }
   }
-
   return melhor;
+}
+
+/** "Hoje", "Amanhã" ou o dia da semana — prefixo curto para o cabeçalho. */
+export function rotuloDiaRelativo(quando: Date, agora: Date = new Date()): string {
+  const inicioHoje = new Date(agora);
+  inicioHoje.setHours(0, 0, 0, 0);
+  const inicioAlvo = new Date(quando);
+  inicioAlvo.setHours(0, 0, 0, 0);
+  const dias = Math.round((inicioAlvo.getTime() - inicioHoje.getTime()) / 86_400_000);
+  if (dias <= 0) {
+    return 'Hoje';
+  }
+  if (dias === 1) {
+    return 'Amanhã';
+  }
+  if (dias < 7) {
+    return DIAS_ORDENADOS[quando.getDay()].rotulo;
+  }
+  return `${dias} dias`;
+}
+
+/**
+ * Compatibilidade: o agendador (`agendaLocal.ts`) ainda pede o instante do
+ * próximo disparo de um alarme isolado. É a mesma regra de `proximaOcorrencia`,
+ * exposta com o nome que o serviço usa desde o R4.
+ */
+export function proximoDisparo(alarme: Alarme, referencia = new Date()): Date | null {
+  if (!alarme.ativo || alarme.excluido) {
+    return null;
+  }
+  return proximaOcorrencia(alarme, referencia);
 }

@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { useTema } from '../tema';
-import { Alarme } from '../tipos';
+import { ALVO, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
+import { ProximoAlarme, rotuloDiaRelativo } from '../utils/formatar';
 
 interface CabecalhoAppProps {
   nomeUsuario: string;
-  proximo: Alarme | null;
+  proximo: ProximoAlarme | null;
   aoAdicionar: () => void;
   aoSair: () => void;
 }
@@ -18,21 +18,26 @@ export function CabecalhoApp({
 }: CabecalhoAppProps) {
   const tema = useTema();
   const { fontScale } = useWindowDimensions();
-  // Título (28 pt) + subtítulo + "Sair" + "+" na mesma linha é o que quebra
-  // primeiro com fonte ampliada. A partir de 1,3x as ações descem para a linha
-  // do subtítulo; o título nunca trunca, porque é o nome da tela.
-  const empilhado = fontScale > 1.3;
+  const empilhado = fontScale > FATOR_REFLOW;
+
+  const subtitulo = proximo
+    ? `Próximo: ${rotuloDiaRelativo(proximo.quando)} ${proximo.alarme.horario} · ${proximo.alarme.rotulo}`
+    : `${nomeUsuario} · Todos desligados`;
 
   return (
-    <View style={[styles.container, empilhado && styles.containerEmpilhado, { backgroundColor: tema.fundo }]}>
-      <View style={styles.esquerda}>
-        <Text accessibilityRole="header" style={[styles.titulo, { color: tema.texto }]}>
+    <View style={styles.container}>
+      <View style={[styles.esquerda, empilhado && styles.esquerdaEmpilhada]}>
+        <Text
+          accessibilityRole="header"
+          style={[styles.titulo, { color: tema.texto }]}
+        >
           Alarmes
         </Text>
-        <Text style={[styles.subtitulo, { color: tema.textoSecundario }]} numberOfLines={1}>
-          {proximo
-            ? `Próximo: ${proximo.horario} · ${proximo.rotulo}`
-            : `${nomeUsuario} · Todos desligados`}
+        <Text
+          style={[styles.subtitulo, { color: tema.textoSecundario }]}
+          numberOfLines={empilhado ? 2 : 1}
+        >
+          {subtitulo}
         </Text>
       </View>
 
@@ -41,7 +46,7 @@ export function CabecalhoApp({
           onPress={aoSair}
           accessibilityRole="button"
           accessibilityLabel="Sair da conta"
-          style={({ pressed }) => [styles.botaoSair, { opacity: pressed ? 0.75 : 1 }]}
+          style={({ pressed }) => [styles.botaoSair, { opacity: pressed ? 0.6 : 1 }]}
         >
           <Text style={[styles.textoSair, { color: tema.textoSecundario }]}>Sair</Text>
         </Pressable>
@@ -50,12 +55,11 @@ export function CabecalhoApp({
           onPress={aoAdicionar}
           accessibilityRole="button"
           accessibilityLabel="Novo despertador"
-          style={({ pressed }) => [
-            styles.botaoMais,
-            { backgroundColor: tema.acento, opacity: pressed ? 0.75 : 1 },
-          ]}
+          style={({ pressed }) => [styles.alvoMais, { opacity: pressed ? 0.75 : 1 }]}
         >
-          <Ionicons name="add" size={22} color={tema.acentoTexto} />
+          <View style={[styles.botaoMais, { backgroundColor: tema.acento }]}>
+            <Ionicons name="add" size={22} color={tema.acentoTexto} />
+          </View>
         </Pressable>
       </View>
     </View>
@@ -72,46 +76,49 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
   },
-  containerEmpilhado: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
-    gap: 8,
-  },
   esquerda: {
     flex: 1,
   },
+  esquerdaEmpilhada: {
+    flexBasis: '100%',
+  },
   titulo: {
-    fontSize: 28,
+    fontSize: tipografia.tituloTela,
     fontWeight: '600',
     letterSpacing: -0.5,
   },
   subtitulo: {
-    fontSize: 13,
+    fontSize: tipografia.apoio,
     marginTop: 2,
   },
   acoes: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 10,
+    gap: 4,
   },
+  // O alvo é 48; o texto "Sair" não muda de tamanho, só a área ao redor.
   botaoSair: {
-    // minHeight/minWidth de 48: `hitSlop` sobre texto de 14 pt dava ~34 dp de
-    // alvo, abaixo do piso. O texto não muda de tamanho — a área cresce.
-    minHeight: 48,
-    minWidth: 48,
-    paddingHorizontal: 8,
+    minHeight: ALVO,
+    minWidth: ALVO,
+    paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   textoSair: {
-    fontSize: 14,
+    fontSize: tipografia.corpoMenor,
     fontWeight: '500',
   },
+  // Alvo 48 com a pílula visual de 38 centralizada — desenho idêntico, só maior.
+  alvoMais: {
+    width: ALVO,
+    height: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   botaoMais: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 38,
+    height: 38,
+    borderRadius: raio.full,
     alignItems: 'center',
     justifyContent: 'center',
   },

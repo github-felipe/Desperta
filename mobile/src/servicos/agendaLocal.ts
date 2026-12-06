@@ -42,7 +42,16 @@ const TIPO_SONECA = 'soneca';
  * deslizante em JS (que precisaria de background task e não é confiável).
  */
 const LIMITE_NOTIFICACOES_IOS = 56;
-/** Fatia do teto de 64 do iOS reservada às sonecas, que também são triggers. */
+/**
+ * Fatia do teto de 64 do iOS reservada às sonecas, que também são triggers.
+ *
+ * Não é só documentação: `sincronizarAgendaLocal` **desconta** as sonecas
+ * pendentes deste orçamento (`56 - sonecasVivas`). Antes o planejador recebia
+ * sempre 56 e uma soneca por alarme permitia 30 pendentes — 86 triggers, com o
+ * iOS descartando 22 em silêncio. Some com `RESERVA` porque o teto duro do
+ * sistema é 64; o app se limita a 56 + o que já está vivo, e 56 é o número que
+ * deixa margem para as sonecas simultâneas sem quebrar alarme nenhum.
+ */
 const RESERVA_SONECAS_IOS = 8;
 
 /**
@@ -402,6 +411,26 @@ async function pendentesNoSistema(): Promise<Array<{ id: string; soneca: boolean
   }
 }
 
+/**
+ * Quantas sonecas estão VIVAS agora (registro local + o que o sistema reporta,
+ * sem contar o mesmo id duas vezes).
+ *
+ * Existe porque a reserva de 8 do R4 era só um número no comentário: o
+ * planejador recebia sempre 56 e uma soneca por alarme permitia 30 pendentes —
+ * 56 + 30 = 86 triggers, e o iOS descarta os 22 excedentes em silêncio, que é
+ * exatamente o alarme mudo que o R4 dizia ter eliminado.
+ */
+async function contarSonecasVivas(registro: Registro): Promise<number> {
+  const ids = new Set<string>(Object.values(registro.sonecas).flat());
+  for (const { id, soneca } of await pendentesNoSistema()) {
+    if (soneca) {
+      ids.add(id);
+    }
+  }
+  return ids.size;
+}
+
+
 export interface Candidato {
   alarme: Alarme;
   quando: Date;
@@ -557,7 +586,15 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<Resulta
   }
 
   const teto = tetoDeTriggers();
-  const plano = planejarTriggers(alarmes, resultado.entrega, teto);
+  // A reserva de sonecas deixa de ser decorativa: o orçamento de ALARME é o
+  // teto da plataforma MENOS as sonecas que já estão pendentes. Sem isso 30
+  // alarmes + 30 sonecas coexistiam (86 triggers) e o iOS descartava 22 sem
+  // avisar. `Math.max` porque uma soneca pendente pode ter sobrado de um teto
+  // anterior (iOS mudou de versão, registro migrado) e o orçamento não é
+  // negativo.
+  const sonecasVivas = Platform.OS === 'ios' ? await contarSonecasVivas(registroAnterior) : 0;
+  const orcamento = Number.isFinite(teto) ? Math.max(0, teto - sonecasVivas) : teto;
+  const plano = planejarTriggers(alarmes, resultado.entrega, orcamento);
   const idsPorAlarme: RegistroPorAlarme = {};
   const novosIds = new Set<string>();
   let falhas = 0;
@@ -610,8 +647,9 @@ export async function sincronizarAgendaLocal(alarmes: Alarme[]): Promise<Resulta
     // não toca. O teto é do sistema operacional, não uma escolha do app.
     console.warn(
       `[agendaLocal] ${plano.cortados.length + falhas} ocorrência(s) sem trigger: ` +
-        `orçamento de ${LIMITE_NOTIFICACOES_IOS} triggers (de ${LIMITE_NOTIFICACOES_IOS + RESERVA_SONECAS_IOS} do iOS) ` +
-        `e ${falhas} falha(s) de agendamento.`,
+        `orçamento de ${Number.isFinite(orcamento) ? orcamento : LIMITE_NOTIFICACOES_IOS} ` +
+        `trigger(s) (teto ${LIMITE_NOTIFICACOES_IOS} + ${RESERVA_SONECAS_IOS} de reserva, ` +
+        `${sonecasVivas} soneca(s) pendente(s)) e ${falhas} falha(s) de agendamento.`,
     );
   }
 

@@ -16,6 +16,9 @@ function inteiroAleatorio(min: number, max: number): number {
 export function gerarQuestao(config: DesafioConfig): Questao {
   const { tipo, dificuldade, opcoes } = config;
 
+
+
+
   if (tipo === 'aritmetica') {
     const incluirSub = opcoes?.incluir_subtracao ?? true;
 
@@ -63,12 +66,11 @@ export function gerarQuestao(config: DesafioConfig): Questao {
 
   if (tipo === 'equacao_1_grau') {
     const permitirNeg = opcoes?.permitir_negativos ?? false;
-    // No nível difícil o `a` começa em 4 porque o coeficiente da direita (d) é
-    // sorteado em [2, a-2]: com a = 2 ou 3 o intervalo colapsa em d = 2 e
-    // a - d = 0, gerando identidades como "2x − 7 = 2x − 7" que nenhum valor
-    // resolve — o alarme ficava impossível de desligar. Garantir a >= 4
-    // mantém a - d >= 2 e a equação sempre com solução única.
-    const a = inteiroAleatorio(dificuldade === 'dificil' ? 4 : 2, dificuldade === 'facil' ? 5 : 9);
+    // Na dificuldade difícil a equação é `ax − b = dx + rhs`; se `a === d` o termo
+    // em x desaparece dos dois lados e o enunciado vira uma identidade (2x − 7 = 2x − 7),
+    // em que qualquer valor satisfaz — o desafio perde o sentido. Garantimos a > d
+    // começando `a` em 3 e sorteando `d` em [2, a - 1].
+    const a = inteiroAleatorio(dificuldade === 'dificil' ? 3 : 2, dificuldade === 'facil' ? 5 : 9);
     let x = inteiroAleatorio(2, dificuldade === 'facil' ? 8 : 12);
     if (permitirNeg && Math.random() > 0.45) {
       x = -x;
@@ -76,7 +78,7 @@ export function gerarQuestao(config: DesafioConfig): Questao {
     const b = inteiroAleatorio(2, 16);
 
     if (dificuldade === 'dificil') {
-      const d = inteiroAleatorio(2, a - 2);
+      const d = inteiroAleatorio(2, a - 1);
       const rhs = (a - d) * x - b;
       const rhsStr = rhs >= 0 ? `+ ${rhs}` : `− ${Math.abs(rhs)}`;
       return {
@@ -128,12 +130,15 @@ export function gerarQuestao(config: DesafioConfig): Questao {
   const strB = coefB === 0 ? '' : coefB > 0 ? ` + ${coefB}x` : ` − ${Math.abs(coefB)}x`;
   const strC = coefC === 0 ? '' : coefC > 0 ? ` + ${coefC}` : ` − ${Math.abs(coefC)}`;
   const pedirSoma = opcoes?.objetivo === 'soma_raizes';
+  // Só libera o teclado com sinal quando a resposta realmente é negativa — pedir
+  // teclado numérico completo "por precaução" atrapalha a digitação no Android.
+  const resposta = pedirSoma ? soma : Math.max(r1, r2);
 
   return {
     titulo: 'Equação de 2º grau',
     subtitulo: pedirSoma ? 'Informe a soma das raízes (x₁ + x₂)' : 'Informe a maior raiz (x)',
     enunciado: `x²${strB}${strC} = 0`,
-    resposta: pedirSoma ? soma : Math.max(r1, r2),
-    aceitaNegativo: true,
+    resposta,
+    aceitaNegativo: resposta < 0,
   };
 }

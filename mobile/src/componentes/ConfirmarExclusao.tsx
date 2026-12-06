@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Modal, StyleSheet, Text, View } from 'react-native';
 import { mensagemDe } from '../servicos/http';
-import { useTema } from '../tema';
+import { raio, tipografia, useTema } from '../tema';
 import { Botao } from './Botao';
 
 interface ConfirmarExclusaoProps {
@@ -36,10 +36,7 @@ export function ConfirmarExclusao({
         <View
           accessibilityViewIsModal
           importantForAccessibility="yes"
-          style={[
-            styles.caixa,
-            { backgroundColor: tema.superficie, borderColor: tema.borda },
-          ]}
+          style={[styles.caixa, { backgroundColor: tema.superficie, borderColor: tema.borda }]}
         >
           <Text accessibilityRole="header" style={[styles.titulo, { color: tema.texto }]}>
             Excluir alarme?
@@ -80,27 +77,26 @@ export function ConfirmarExclusao({
 const styles = StyleSheet.create({
   fundo: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
     justifyContent: 'center',
     padding: 24,
   },
   caixa: {
-    borderRadius: 16,
+    borderRadius: raio.lg,
     borderWidth: 1,
     padding: 20,
   },
   titulo: {
-    fontSize: 18,
+    fontSize: tipografia.corpoForte,
     fontWeight: '600',
     marginBottom: 8,
   },
   texto: {
-    fontSize: 14,
+    fontSize: tipografia.corpoMenor,
     lineHeight: 20,
     marginBottom: 18,
   },
   erro: {
-    fontSize: 13,
+    fontSize: tipografia.apoio,
     marginBottom: 12,
   },
   botoes: {

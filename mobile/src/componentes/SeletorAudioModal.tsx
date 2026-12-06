@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { resolverFonteAudio, SONS_PADRAO } from '../servicos/sons';
-import { useTema } from '../tema';
+import { ALVO, raio, tipografia, useTema } from '../tema';
 
 interface SeletorAudioModalProps {
   visivel: boolean;
@@ -85,17 +85,24 @@ export function SeletorAudioModal({
       presentationStyle="pageSheet"
       onRequestClose={aoFechar}
     >
-      <SafeAreaView style={[styles.tela, { backgroundColor: tema.fundo }]}>
+      <SafeAreaView
+        style={[styles.tela, { backgroundColor: tema.fundo }]}
+        accessibilityViewIsModal
+      >
         <View style={[styles.barra, { borderBottomColor: tema.borda }]}>
           <Pressable
             onPress={aoFechar}
             accessibilityRole="button"
-            accessibilityLabel="Fechar seletor de som"
-            style={styles.acaoBarraAlvo}
+            accessibilityLabel="Fechar"
+            style={({ pressed }) => [styles.acaoAlvo, { opacity: pressed ? 0.6 : 1 }]}
           >
             <Text style={[styles.acaoBarra, { color: tema.textoSecundario }]}>Fechar</Text>
           </Pressable>
-          <Text accessibilityRole="header" style={[styles.tituloBarra, { color: tema.texto }]}>
+          <Text
+            accessibilityRole="header"
+            style={[styles.tituloBarra, { color: tema.texto }]}
+            numberOfLines={1}
+          >
             Som do despertador
           </Text>
           <View style={styles.espacoBarra} />
@@ -130,6 +137,9 @@ export function SeletorAudioModal({
                       aoSelecionar(som.id, som.nome);
                       aoFechar();
                     }}
+                    accessibilityRole="radio"
+                    accessibilityLabel={`${som.nome}. ${som.descricao}`}
+                    accessibilityState={{ selected: ativo }}
                     style={styles.linhaEsquerda}
                   >
                     <Ionicons
@@ -148,17 +158,16 @@ export function SeletorAudioModal({
                   <Pressable
                     onPress={() => alternarPrevia(som.id)}
                     accessibilityRole="button"
-                    accessibilityLabel={`${tocando ? 'Parar' : 'Ouvir'} o toque ${som.nome}`}
-                    style={[
-                      styles.botaoPrevia,
-                      { backgroundColor: tema.superficieSecundaria },
-                    ]}
+                    accessibilityLabel={
+                      tocando ? `Parar prévia de ${som.nome}` : `Ouvir prévia de ${som.nome}`
+                    }
+                    style={({ pressed }) => [styles.alvoPrevia, { opacity: pressed ? 0.7 : 1 }]}
                   >
-                    <Ionicons
-                      name={tocando ? 'stop' : 'play'}
-                      size={14}
-                      color={tema.texto}
-                    />
+                    <View
+                      style={[styles.botaoPrevia, { backgroundColor: tema.superficieSecundaria }]}
+                    >
+                      <Ionicons name={tocando ? 'stop' : 'play'} size={14} color={tema.texto} />
+                    </View>
                   </Pressable>
                 </View>
               );
@@ -178,7 +187,7 @@ export function SeletorAudioModal({
             {personalizadoSelecionado ? (
               <View style={[styles.linha, { borderBottomWidth: 1, borderBottomColor: tema.borda }]}>
                 <View style={styles.linhaEsquerda}>
-                  <Ionicons name="checkmark-circle" size={20} color={tema.acento} />
+                  <Ionicons name="checkmark-circle" size={20} color={tema.acentoTextoPlano} />
                   <View style={styles.textos}>
                     <Text style={[styles.nomeSom, { color: tema.texto }]} numberOfLines={1}>
                       {audioNomeAtual || 'Áudio do aparelho'}
@@ -191,24 +200,30 @@ export function SeletorAudioModal({
                 <Pressable
                   onPress={() => alternarPrevia(audioAtual)}
                   accessibilityRole="button"
-                  accessibilityLabel={`${
-                    tocandoId === audioAtual ? 'Parar' : 'Ouvir'
-                  } o áudio selecionado`}
-                  style={[
-                    styles.botaoPrevia,
-                    { backgroundColor: tema.superficieSecundaria },
-                  ]}
+                  accessibilityLabel={
+                    tocandoId === audioAtual ? 'Parar prévia do áudio' : 'Ouvir prévia do áudio'
+                  }
+                  style={({ pressed }) => [styles.alvoPrevia, { opacity: pressed ? 0.7 : 1 }]}
                 >
-                  <Ionicons
-                    name={tocandoId === audioAtual ? 'stop' : 'play'}
-                    size={14}
-                    color={tema.texto}
-                  />
+                  <View
+                    style={[styles.botaoPrevia, { backgroundColor: tema.superficieSecundaria }]}
+                  >
+                    <Ionicons
+                      name={tocandoId === audioAtual ? 'stop' : 'play'}
+                      size={14}
+                      color={tema.texto}
+                    />
+                  </View>
                 </Pressable>
               </View>
             ) : null}
 
-            <Pressable onPress={escolherDoAparelho} style={styles.linhaArquivo}>
+            <Pressable
+              onPress={escolherDoAparelho}
+              accessibilityRole="button"
+              accessibilityLabel="Escolher áudio do aparelho"
+              style={styles.linhaArquivo}
+            >
               <Ionicons name="folder-open-outline" size={18} color={tema.acentoTextoPlano} />
               <Text style={[styles.textoArquivo, { color: tema.acentoTextoPlano }]}>
                 Escolher áudio do aparelho...
@@ -241,24 +256,25 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderBottomWidth: 1,
   },
-  acaoBarra: { fontSize: 15 },
-  acaoBarraAlvo: {
-    minHeight: 48,
-    minWidth: 48,
+  acaoAlvo: {
+    minHeight: ALVO,
+    minWidth: ALVO,
+    alignItems: 'center',
     justifyContent: 'center',
   },
-  tituloBarra: { fontSize: 16, fontWeight: '600' },
-  espacoBarra: { width: 48 },
+  acaoBarra: { fontSize: tipografia.corpo },
+  tituloBarra: { fontSize: tipografia.tituloComponente, fontWeight: '600', flexShrink: 1 },
+  espacoBarra: { width: ALVO },
   conteudo: { padding: 16, gap: 10 },
   secao: {
-    fontSize: 11,
+    fontSize: tipografia.rotuloSecao,
     fontWeight: '600',
     letterSpacing: 0.6,
     marginTop: 8,
     marginLeft: 4,
   },
   grupo: {
-    borderRadius: 12,
+    borderRadius: raio.md,
     borderWidth: 1,
     overflow: 'hidden',
   },
@@ -267,7 +283,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 6,
     gap: 12,
   },
   linhaEsquerda: {
@@ -277,13 +293,18 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   textos: { flex: 1 },
-  nomeSom: { fontSize: 15, fontWeight: '500' },
-  descSom: { fontSize: 12, marginTop: 2 },
+  nomeSom: { fontSize: tipografia.corpo, fontWeight: '500' },
+  descSom: { fontSize: tipografia.micro, marginTop: 2 },
+  alvoPrevia: {
+    width: ALVO,
+    height: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   botaoPrevia: {
-    // Alvo 48 com a pílula visual de 32 centrada dentro.
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 32,
+    height: 32,
+    borderRadius: raio.full,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -294,6 +315,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 14,
   },
-  textoArquivo: { fontSize: 15, fontWeight: '500' },
-  erro: { fontSize: 13, textAlign: 'center', marginTop: 8 },
+  textoArquivo: { fontSize: tipografia.corpo, fontWeight: '500' },
+  erro: { fontSize: tipografia.apoio, textAlign: 'center', marginTop: 8 },
 });

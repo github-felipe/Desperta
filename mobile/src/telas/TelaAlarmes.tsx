@@ -1,12 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useRef, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Switch, Text, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import {
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Switch,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import {
   criarAlarme,
   editarAlarme,
   excluirAlarme,
   listarAlarmes,
 } from '../api/alarmes';
+import { Botao } from '../componentes/Botao';
 import { CabecalhoApp } from '../componentes/CabecalhoApp';
 import { FormularioAlarme } from '../componentes/FormularioAlarme';
 import {
@@ -18,7 +27,7 @@ import type { EstadoAlarmeExato, ResultadoAgenda } from '../servicos/agendaLocal
 import { lerCacheAlarmes, salvarCacheAlarmes } from '../servicos/armazenamento';
 import { ehAborto, mensagemDe } from '../servicos/http';
 import { comAtivo, reverterAtivo } from '../utils/listaAlarmes';
-import { useTema } from '../tema';
+import { ALVO, FATOR_REFLOW, raio, tipografia, useTema } from '../tema';
 import { Alarme, criarAlarmePadrao, DadosAlarme, Sessao } from '../tipos';
 import { formatarDiasResumo, proximoAlarme } from '../utils/formatar';
 
@@ -28,16 +37,26 @@ interface TelaAlarmesProps {
   aoSair: () => void;
 }
 
-export function TelaAlarmes({
-  sessao,
-  aoTestarAlarme,
-  aoSair,
-}: TelaAlarmesProps) {
+function textoDesafios(alarme: Alarme): string {
+  const total = alarme.desafios.reduce((acc, ch) => acc + ch.quantidade, 0);
+  if (total === 0) {
+    return 'Sem desafios';
+  }
+  return `${total} ${total === 1 ? 'desafio' : 'desafios'}`;
+}
+
+function metaDoAlarme(alarme: Alarme): string {
+  const partes = [formatarDiasResumo(alarme.dias_semana), textoDesafios(alarme)];
+  if (alarme.limite_sonecas > 0) {
+    partes.push(`Soneca ${alarme.soneca_minutos}m`);
+  }
+  return partes.join(' · ');
+}
+
+export function TelaAlarmes({ sessao, aoTestarAlarme, aoSair }: TelaAlarmesProps) {
   const tema = useTema();
   const { fontScale } = useWindowDimensions();
-  // Acima de 1,3x a linha não cabe na horizontal: horário + rótulo + controles
-  // passam de 154 dp de conteúdo, o que não existe em 360 dp de largura.
-  const empilhado = fontScale > 1.3;
+  const empilhado = fontScale > FATOR_REFLOW;
 
   const [alarmes, setAlarmes] = useState<Alarme[]>([]);
   const [carregando, setCarregando] = useState(true);
@@ -50,21 +69,27 @@ export function TelaAlarmes({
   const [cadastrando, setCadastrando] = useState(false);
   const [editando, setEditando] = useState<Alarme | null>(null);
 
-  /**
-   * Só a resposta do carregamento mais recente pode escrever o estado.
-   *
-   * Antes, `carregar()` disparava no mount, no pull-to-refresh e depois de cada
-   * mutação sem guarda de sequência: numa rede lenta, a resposta antiga chegava
-   * por último e sobrescrevia a nova (alarme recém-apagado reaparecia).
-   */
-  const sequencia = useRef(0);
+  // Carimbo da requisição mais recente: resposta de requisição antiga
+  // (pull-to-refresh lento, toggles em sequência, troca de conta) não pode mais
+  // sobrescrever a lista atual — é a corrida de fetch clássica.
+  const requisicaoAtual = useRef(0);
   const emVoo = useRef<AbortController | null>(null);
   /** Última lista recebida da API — o retry da agenda não precisa de nova request. */
   const ultimaLista = useRef<Alarme[]>([]);
+  /**
+   * Espelho da lista visível: o guarda de cache precisa saber se a tela já tem
+   * conteúdo AGORA, não no fechamento do render em que `carregar` nasceu.
+   */
+  const naTela = useRef<Alarme[]>([]);
 
-  async function aplicarESincronizar(lista: Alarme[]) {
+  function aplicarLista(lista: Alarme[]) {
+    naTela.current = lista;
     ultimaLista.current = lista;
     setAlarmes(lista);
+  }
+
+  async function aplicarESincronizar(lista: Alarme[]) {
+    aplicarLista(lista);
     await salvarCacheAlarmes(lista);
     // O retorno é a única forma de a tela saber que parte da agenda não foi
     // agendada; descartá-lo (como era) escondia a falha parcial do usuário.
@@ -80,8 +105,8 @@ export function TelaAlarmes({
     }
   }
 
-  async function carregar() {
-    const minha = ++sequencia.current;
+  const carregar = useCallback(async () => {
+    const minha = ++requisicaoAtual.current;
     emVoo.current?.abort();
     const controlador = new AbortController();
     emVoo.current = controlador;
@@ -90,39 +115,48 @@ export function TelaAlarmes({
     setErro('');
     try {
       const lista = await listarAlarmes(sessao, controlador.signal);
-      if (minha !== sequencia.current) return;
-      await aplicarESincronizar(lista);
+      if (minha !== requisicaoAtual.current) {
+        return; // resposta obsoleta
+      }
+      aplicarLista(lista);
+      await salvarCacheAlarmes(lista);
+      setAgenda(await sincronizarAgendaLocal(lista));
     } catch (e) {
-      if (ehAborto(e) || minha !== sequencia.current) return;
+      if (ehAborto(e) || minha !== requisicaoAtual.current) {
+        return;
+      }
       setErro(mensagemDe(e));
       const cache = await lerCacheAlarmes();
-      if (minha !== sequencia.current) return;
+      if (minha !== requisicaoAtual.current) {
+        return;
+      }
       // Só cai para o cache quando não há nada na tela; um erro de refresh não
       // pode substituir a lista boa que já está visível pelo retrato offline.
-      if (cache.length > 0 && alarmes.length === 0) {
-        setAlarmes(cache);
+      if (cache.length > 0 && naTela.current.length === 0) {
+        aplicarLista(cache);
       }
     } finally {
-      if (minha === sequencia.current) {
+      if (minha === requisicaoAtual.current) {
         setCarregando(false);
       }
     }
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessao]);
 
   useEffect(() => {
     carregar();
+    // Invalida qualquer resposta pendente ao desmontar ou trocar de sessão.
     return () => {
+      requisicaoAtual.current += 1;
       emVoo.current?.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessao.token]);
+  }, [carregar]);
 
   async function alternarAtivo(alarme: Alarme) {
     const novoAtivo = !alarme.ativo;
-    // Funcional, não `setAlarmes(alarmes.map(...))`: o fechamento do render pode
-    // estar defasado se outra mutação já foi aplicada, e aí esta escrita
-    // otimista desfaria o trabalho dela.
-    setAlarmes((atual) => comAtivo(atual, alarme.id, novoAtivo));
+    // Funcional sobre a lista ATUAL, não sobre o fechamento: se outra mutação
+    // já foi aplicada, esta escrita otimista desfaria o trabalho dela.
+    aplicarLista(comAtivo(naTela.current, alarme.id, novoAtivo));
     try {
       await editarAlarme(sessao, alarme.id, {
         rotulo: alarme.rotulo,
@@ -141,7 +175,7 @@ export function TelaAlarmes({
       // Rollback cirúrgico: só este alarme, e só se ele ainda estiver no valor
       // otimista — restaurar a lista inteira desfaria mutação alheia já
       // confirmada (era o resíduo R5 da QA).
-      setAlarmes((atual) => reverterAtivo(atual, alarme.id, novoAtivo, alarme.ativo));
+      aplicarLista(reverterAtivo(naTela.current, alarme.id, novoAtivo, alarme.ativo));
     }
   }
 
@@ -193,23 +227,138 @@ export function TelaAlarmes({
     }
   }
 
+  const proximo = proximoAlarme(alarmes);
+  const erroSemDados = Boolean(erro) && alarmes.length === 0;
+
+  function renderItem(item: Alarme, index: number) {
+    const meta = metaDoAlarme(item);
+    return (
+      <View
+        style={[
+          styles.linha,
+          empilhado && styles.linhaEmpilhada,
+          {
+            backgroundColor: tema.superficie,
+            borderTopWidth: index === 0 ? 1 : 0,
+            borderBottomWidth: 1,
+            borderColor: tema.borda,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={() => setEditando(item)}
+          // Agrupa os três textos num foco só: sem isso o leitor de tela faz
+          // três paradas por linha e nenhuma anuncia que é tocável.
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={`${item.horario}, ${item.rotulo}, ${meta}, ${
+            item.ativo ? 'ligado' : 'desligado'
+          }`}
+          accessibilityState={{ selected: item.ativo }}
+          accessibilityHint="Abre o editor deste despertador"
+          style={styles.linhaConteudo}
+        >
+          <View style={styles.topoLinha}>
+            {/* Desligado: cor, não opacidade. Opacidade derrubava o metadado
+                para ~2:1 no tema claro. Quem diz o estado é o Switch. */}
+            <Text
+              style={[
+                styles.horario,
+                { color: item.ativo ? tema.texto : tema.textoSecundario },
+              ]}
+            >
+              {item.horario}
+            </Text>
+            <Text style={[styles.rotulo, { color: tema.textoSecundario }]} numberOfLines={1}>
+              {item.rotulo}
+            </Text>
+          </View>
+
+          <Text style={[styles.meta, { color: tema.textoSecundario }]} numberOfLines={1}>
+            {meta}
+          </Text>
+        </Pressable>
+
+        <View style={[styles.controles, empilhado && styles.controlesEmpilhados]}>
+          <Pressable
+            onPress={() => aoTestarAlarme(item)}
+            accessibilityRole="button"
+            accessibilityLabel={`Testar despertador das ${item.horario}`}
+            accessibilityHint="Abre a tela de teste do alarme"
+            style={({ pressed }) => [styles.alvoTestar, { opacity: pressed ? 0.7 : 1 }]}
+          >
+            <View style={[styles.botaoTestar, { backgroundColor: tema.superficieSecundaria }]}>
+              <Ionicons name="play" size={14} color={tema.textoSecundario} />
+            </View>
+          </Pressable>
+
+          <Switch
+            value={item.ativo}
+            onValueChange={() => alternarAtivo(item)}
+            accessibilityLabel={`Alarme das ${item.horario}`}
+            accessibilityState={{ checked: item.ativo }}
+            trackColor={{ false: tema.switchDesligado, true: tema.acento }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
+      </View>
+    );
+  }
+
+  let vazio: ReactElement | undefined;
+  if (!carregando) {
+    if (erroSemDados) {
+      // Erro de conexão NÃO é o mesmo que "nenhum alarme": estado próprio, com
+      // ação explícita de recuperação em vez de um texto vermelho solto.
+      vazio = (
+        <View style={styles.vazio}>
+          <Text style={[styles.vazioTitulo, { color: tema.texto }]}>
+            Não foi possível carregar seus alarmes
+          </Text>
+          <Text style={[styles.vazioSub, { color: tema.textoSecundario }]}>
+            Verifique sua conexão e tente de novo.
+          </Text>
+          <View style={styles.vazioBotao}>
+            <Botao rotulo="Tentar de novo" variante="secundario" aoTocar={carregar} />
+          </View>
+        </View>
+      );
+    } else {
+      vazio = (
+        <View style={styles.vazio}>
+          <Text style={[styles.vazioTitulo, { color: tema.texto }]}>
+            Nenhum alarme configurado
+          </Text>
+          <Text style={[styles.vazioSub, { color: tema.textoSecundario }]}>
+            Toque no botão + acima para criar seu primeiro despertador com desafios.
+          </Text>
+        </View>
+      );
+    }
+  }
+
   return (
     <View style={[styles.tela, { backgroundColor: tema.fundo }]}>
       <CabecalhoApp
         nomeUsuario={sessao.usuario.nome}
-        proximo={proximoAlarme(alarmes)}
+        proximo={proximo}
         aoAdicionar={() => setCadastrando(true)}
         aoSair={aoSair}
       />
 
+      {/* R3: permissão de alarme exato negada/desconhecida. Estado degradado
+          reversível, com ação — não é erro, o texto fica em `texto` e o peso
+          vem do CTA. */}
       {alarmeExato === 'negado' || alarmeExato === 'desconhecido' ? (
         <View
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
           style={[
             styles.avisoCaixa,
             { backgroundColor: tema.superficieSecundaria, borderColor: tema.bordaControle },
           ]}
         >
-          <Ionicons name="alarm-outline" size={18} color={tema.perigoTexto} />
+          <Ionicons name="alarm-outline" size={18} color={tema.textoSecundario} />
           <Text style={[styles.avisoTexto, { color: tema.texto }]}>
             {alarmeExato === 'negado'
               ? 'Alarme exato desativado no sistema — os toques podem atrasar alguns minutos.'
@@ -238,10 +387,13 @@ export function TelaAlarmes({
         </View>
       ) : null}
 
+      {/* R6: falha parcial da agenda. Sem isto o usuário acha que o alarme está
+          agendado e ele simplesmente não toca. `assertive`: falha consumada não
+          espera a fila de anúncio. */}
       {agenda && agenda.suportado && (agenda.falhas > 0 || agenda.cortados > 0) ? (
         <View
-          accessibilityLiveRegion="polite"
           accessibilityRole="alert"
+          accessibilityLiveRegion="assertive"
           style={[
             styles.avisoCaixa,
             { backgroundColor: tema.superficieSecundaria, borderColor: tema.bordaControle },
@@ -250,8 +402,14 @@ export function TelaAlarmes({
           <Ionicons name="warning-outline" size={18} color={tema.perigoTexto} />
           <Text style={[styles.avisoTexto, { color: tema.texto }]}>
             {agenda.falhas > 0
-              ? `${agenda.falhas} ${agenda.falhas === 1 ? 'despertador não foi agendado' : 'despertares não foram agendados'} no aparelho.`
-              : `${agenda.cortados} ${agenda.cortados === 1 ? 'toque ficou' : 'toques ficaram'} de fora pelo limite do sistema.`}
+              ? `${agenda.falhas} ${
+                  agenda.falhas === 1
+                    ? 'despertador não foi agendado'
+                    : 'despertares não foram agendados'
+                } no aparelho.`
+              : `${agenda.cortados} ${
+                  agenda.cortados === 1 ? 'toque ficou' : 'toques ficaram'
+                } de fora pelo limite do sistema.`}
             {agenda.alarmesIncompletos.length > 0 &&
             agenda.alarmesIncompletos.length < alarmes.length
               ? ` ${agenda.alarmesIncompletos.length} de ${alarmes.length} alarmes afetados.`
@@ -280,14 +438,25 @@ export function TelaAlarmes({
         </View>
       ) : null}
 
-      {erro ? (
-        <Text
-          accessibilityLiveRegion="polite"
-          accessibilityRole="alert"
-          style={[styles.erro, { color: tema.perigoTexto }]}
-        >
-          {erro}
-        </Text>
+      {/* Com dados em cache + falha de rede: a lista continua e o aviso fica
+          discreto, sem competir com o conteúdo. */}
+      {erro && !erroSemDados ? (
+        <View style={styles.avisoCache}>
+          <Text
+            accessibilityLiveRegion="polite"
+            style={[styles.avisoCacheTexto, { color: tema.textoSecundario }]}
+          >
+            Mostrando alarmes salvos neste aparelho
+          </Text>
+          <Pressable
+            onPress={carregar}
+            accessibilityRole="button"
+            accessibilityLabel="Sincronizar alarmes agora"
+            style={styles.alvoSincronizar}
+          >
+            <Text style={[styles.avisoLink, { color: tema.acentoTextoPlano }]}>Sincronizar</Text>
+          </Pressable>
+        </View>
       ) : null}
 
       <FlatList
@@ -295,115 +464,9 @@ export function TelaAlarmes({
         keyExtractor={(item) => item.id}
         refreshing={carregando}
         onRefresh={carregar}
-        contentContainerStyle={[
-          styles.lista,
-          alarmes.length === 0 && styles.listaVazia,
-        ]}
-        renderItem={({ item, index }) => {
-          const totalQuestoes = item.desafios.reduce(
-            (acc, ch) => acc + ch.quantidade,
-            0,
-          );
-          const textoDesafios =
-            totalQuestoes === 0
-              ? 'Sem desafios'
-              : `${totalQuestoes} ${totalQuestoes === 1 ? 'desafio' : 'desafios'}`;
-          const resumoDias = formatarDiasResumo(item.dias_semana);
-          const estado = item.ativo ? 'ligado' : 'desligado';
-
-          return (
-            <View
-              style={[
-                styles.linha,
-                empilhado && styles.linhaEmpilhada,
-                {
-                  backgroundColor: tema.superficie,
-                  borderTopWidth: index === 0 ? 1 : 0,
-                  borderBottomWidth: 1,
-                  borderColor: tema.borda,
-                },
-              ]}
-            >
-              <Pressable
-                onPress={() => setEditando(item)}
-                // Agrupa os três textos num foco só: sem isso o leitor de tela
-                // faz três paradas por linha e nenhuma anuncia que é tocável.
-                accessible
-                accessibilityRole="button"
-                accessibilityLabel={`${item.horario}, ${item.rotulo}, ${resumoDias}, ${textoDesafios}, ${estado}`}
-                accessibilityState={{ selected: item.ativo }}
-                accessibilityHint="Abre o editor deste despertador"
-                style={styles.linhaConteudo}
-              >
-                <View style={styles.topoLinha}>
-                  <Text
-                    // Desligado muda a COR, não a opacidade da linha: opacidade
-                    // derruba o metadado de 13 pt para ~2:1, ilegível.
-                    style={[
-                      styles.horario,
-                      { color: item.ativo ? tema.texto : tema.textoSecundario },
-                    ]}
-                  >
-                    {item.horario}
-                  </Text>
-                  <Text
-                    style={[styles.rotulo, { color: tema.textoSecundario }]}
-                    numberOfLines={1}
-                  >
-                    {item.rotulo}
-                  </Text>
-                </View>
-
-                <Text
-                  style={[styles.meta, { color: tema.textoSecundario }]}
-                  numberOfLines={1}
-                >
-                  {resumoDias} · {textoDesafios}
-                  {item.limite_sonecas > 0 ? ` · Soneca ${item.soneca_minutos}m` : ''}
-                </Text>
-              </Pressable>
-
-              <View style={[styles.controles, empilhado && styles.controlesEmpilhados]}>
-                <Pressable
-                  onPress={() => aoTestarAlarme(item)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Testar despertador das ${item.horario}`}
-                  accessibilityHint="Abre a tela de teste do alarme"
-                  style={({ pressed }) => [
-                    styles.botaoTestar,
-                    {
-                      backgroundColor: tema.superficieSecundaria,
-                      opacity: pressed ? 0.75 : 1,
-                    },
-                  ]}
-                >
-                  <Ionicons name="play" size={14} color={tema.iconeDiscreto} />
-                </Pressable>
-
-                <Switch
-                  value={item.ativo}
-                  onValueChange={() => alternarAtivo(item)}
-                  accessibilityLabel={`Alarme das ${item.horario}`}
-                  accessibilityState={{ checked: item.ativo }}
-                  trackColor={{ false: tema.switchDesligado, true: tema.acento }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
-            </View>
-          );
-        }}
-        ListEmptyComponent={
-          carregando ? undefined : (
-            <View style={styles.vazio}>
-              <Text style={[styles.vazioTitulo, { color: tema.texto }]}>
-                Nenhum alarme configurado
-              </Text>
-              <Text style={[styles.vazioSub, { color: tema.textoSecundario }]}>
-                Toque no botão + acima para criar seu primeiro despertador com desafios.
-              </Text>
-            </View>
-          )
-        }
+        contentContainerStyle={[styles.lista, alarmes.length === 0 && styles.listaVazia]}
+        renderItem={({ item, index }) => renderItem(item, index)}
+        ListEmptyComponent={vazio}
       />
 
       {cadastrando ? (
@@ -442,11 +505,6 @@ export function TelaAlarmes({
 
 const styles = StyleSheet.create({
   tela: { flex: 1 },
-  erro: {
-    fontSize: 13,
-    paddingHorizontal: 20,
-    paddingBottom: 10,
-  },
   avisoCaixa: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -456,19 +514,34 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 12,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: raio.md,
   },
-  avisoTexto: { flex: 1, fontSize: 12, lineHeight: 17 },
+  avisoTexto: { flex: 1, fontSize: tipografia.micro, lineHeight: 17 },
   avisoAcao: {
     // 48 na geometria: `hitSlop` não passa do View pai no RN.
-    minHeight: 48,
-    minWidth: 48,
+    minHeight: ALVO,
+    minWidth: ALVO,
     paddingHorizontal: 14,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avisoAcaoTexto: { fontSize: 14, fontWeight: '600' },
+  avisoAcaoTexto: { fontSize: tipografia.corpoMenor, fontWeight: '600' },
+  avisoCache: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingBottom: 8,
+    gap: 8,
+  },
+  avisoCacheTexto: { fontSize: tipografia.micro, flexShrink: 1 },
+  alvoSincronizar: {
+    minHeight: ALVO,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
+  },
+  avisoLink: { fontSize: tipografia.micro, fontWeight: '600' },
   lista: { paddingBottom: 32 },
   listaVazia: { flexGrow: 1, justifyContent: 'center' },
   linha: {
@@ -479,10 +552,8 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
     gap: 12,
   },
-  linhaEmpilhada: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
-  },
+  // Acima de 1,3×: conteúdo em cima, controles embaixo à esquerda.
+  linhaEmpilhada: { flexDirection: 'column', alignItems: 'stretch' },
   linhaConteudo: { flex: 1 },
   topoLinha: {
     flexDirection: 'row',
@@ -490,27 +561,30 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   horario: {
-    fontSize: 36,
+    fontSize: tipografia.horarioLista,
     fontWeight: '300',
     fontVariant: ['tabular-nums'],
     letterSpacing: -0.8,
   },
-  rotulo: { fontSize: 14, fontWeight: '500', flex: 1 },
-  meta: { fontSize: 12, marginTop: 4 },
+  rotulo: { fontSize: tipografia.corpoMenor, fontWeight: '500', flex: 1 },
+  meta: { fontSize: tipografia.micro, marginTop: 4 },
   controles: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
-  controlesEmpilhados: {
-    justifyContent: 'flex-start',
+  controlesEmpilhados: { justifyContent: 'flex-start', paddingTop: 8 },
+  // Alvo de 48 com a pílula visual de 32 centralizada.
+  alvoTestar: {
+    width: ALVO,
+    height: ALVO,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   botaoTestar: {
-    // Alvo de 48 com a pílula visual de 32 centrada dentro: no RN o `hitSlop`
-    // nunca ultrapassa o View pai, então o aumento tem de estar na geometria.
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 32,
+    height: 32,
+    borderRadius: raio.full,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -519,6 +593,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
     gap: 6,
   },
-  vazioTitulo: { fontSize: 16, fontWeight: '600' },
-  vazioSub: { fontSize: 13, textAlign: 'center', lineHeight: 19 },
+  vazioTitulo: {
+    fontSize: tipografia.tituloComponente,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  vazioSub: { fontSize: tipografia.apoio, textAlign: 'center', lineHeight: 19 },
+  vazioBotao: { marginTop: 12, width: 176 },
 });
