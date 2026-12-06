@@ -18,17 +18,107 @@
 // criado, com loop ligado, tocando o áudio escolhido. É o requisito de
 // despertador escrito como requisito.
 //
+// Dois furos desta sonda, achados no aceite (cards-qa/B1-B-followup-buracos-da-sonda.md):
+//
+//   3. o mock de asset devolvia O MESMO objeto para todo `.wav`, então
+//      `resolverFonteAudio('bipe')` e `resolverFonteAudio('suave')` eram a mesma
+//      coisa e "tocar 'bipe' sempre" ficava verde em "tocou o som ESCOLHIDO".
+//      Agora o mock devolve um id por CAMINHO (como o bundler faz) e a asserção
+//      compara o NOME do arquivo, não a identidade do objeto.
+//   4. "o player liberado foi removido" era `p.removido !== false` — com
+//      `remove()` nunca chamado `p.removido` é `undefined`, e `undefined !==
+//      false` é verdadeiro. Verde justamente no caso que a asserção diz cobrir.
+//      Agora exige `=== true`.
+//
+// E a sonda passou a se testar: um bloco CONTROLE NEGATIVO injeta cada defeito
+// numa CÓPIA do build, em processo filho, e exige que a saída fique VERMELHA na
+// asserção certa. Asserção que não fica vermelha com o defeito injetado não
+// mede nada.
+//
 // Uso: node scripts/verifica-som-do-alarme.cjs <build-logica> <build-app>
 //   build-logica = outDir do tsc das camadas de lógica (servicos/ + utils/)
 //   build-app    = outDir do tsc do App.tsx (App.js)
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { spawnSync } = require('child_process');
 
-const alvo = process.argv[2];
-const appBuild = process.argv[3];
+let alvo = process.argv[2];
+let appBuild = process.argv[3];
 if (!alvo) {
   console.error('uso: node verifica-som-do-alarme.cjs <build-logica> [build-app]');
   process.exit(2);
+}
+
+// ---------- modo interno: controle negativo por mutação ----------
+//
+// Copia o build, injeta o defeito na cópia e roda a suíte INTEIRA contra ela.
+// Processo separado de propósito: o cache de módulos guardaria a versão lida
+// primeiro e a medição da árvore limpa sairia contaminada.
+//
+//   DESPRETA_SONDA_MUTACAO=som-fixo    → o disparo ignora `alarme.audio`
+//   DESPRETA_SONDA_MUTACAO=sem-remove  → o dono do som nunca libera o player
+const MUTACAO = process.env.DESPRETA_SONDA_MUTACAO || null;
+const CODIGO_MUTACAO_NAO_PEGOU = 4;
+
+/** Troca cirúrgica no arquivo compilado; se o trecho não existe, o controle não
+ *  vale nada — sair como erro em vez de virar verde por acidente. */
+function aplicarMutacao(arquivo, de, para) {
+  const antes = fs.readFileSync(arquivo, 'utf8');
+  if (!antes.includes(de)) {
+    throw new Error(`trecho não encontrado em ${arquivo}`);
+  }
+  fs.writeFileSync(arquivo, antes.split(de).join(para));
+}
+
+if (MUTACAO) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), `sonda-mut-${MUTACAO}-`));
+  // A cópia é descartável e o filho sai logo; limpar aqui evita encher o tmp a
+  // cada rodada da suíte (uma cópia do build por controle).
+  process.on('exit', () => {
+    try { fs.rmSync(base, { recursive: true, force: true }); } catch {}
+  });
+  const logicaMutada = path.join(base, 'logica');
+  fs.cpSync(alvo, logicaMutada, { recursive: true });
+  let appMutado = null;
+  if (appBuild && fs.existsSync(appBuild)) {
+    appMutado = path.join(base, 'app');
+    fs.cpSync(appBuild, appMutado, { recursive: true });
+  }
+  try {
+    if (MUTACAO === 'som-fixo') {
+      if (!appMutado) throw new Error('esta mutação exige o build do App');
+      aplicarMutacao(
+        path.join(appMutado, 'App.js'),
+        'iniciarSomDoAlarme)(resolvido.alarme.audio)',
+        "iniciarSomDoAlarme)('bipe')",
+      );
+    } else if (MUTACAO === 'sem-remove') {
+      // As DUAS cópias compiladas do dono do som (`servicos/` e
+      // `app/src/servicos/`): mutar uma só deixaria a outra mascarando o
+      // defeito — a armadilha nº 3 do card. A sonda também confere que elas
+      // são idênticas, para que mutação de cópia única não passe silenciosa.
+      aplicarMutacao(
+        path.join(logicaMutada, 'servicos', 'alarmeSonoro.js'),
+        'player.remove();',
+        '/* mutação: player.remove() removido */',
+      );
+      if (appMutado) {
+        aplicarMutacao(
+          path.join(appMutado, 'src', 'servicos', 'alarmeSonoro.js'),
+          'player.remove();',
+          '/* mutação: player.remove() removido */',
+        );
+      }
+    } else {
+      throw new Error(`mutação desconhecida: ${MUTACAO}`);
+    }
+  } catch (e) {
+    console.error(`ERRO: mutação '${MUTACAO}' não pegou — ${e.message}`);
+    process.exit(CODIGO_MUTACAO_NAO_PEGOU);
+  }
+  alvo = logicaMutada;
+  appBuild = appMutado || appBuild;
 }
 
 let falhas = 0;
@@ -141,9 +231,24 @@ Module._resolveFilename = function (pedido, ...resto) {
   if (pedido === 'expo-haptics') return '@m:haptics';
   if (pedido === '@react-native-community/datetimepicker') return '@m:datepicker';
   if (pedido === 'expo-document-picker') return '@m:docpicker';
-  // Assets (`.wav`, imagens): o bundler resolve para um id de módulo; o valor
-  // não importa, mas o caminho TEM de resolver para o import não explodir.
-  if (/\.(wav|mp3|m4a|ogg|png|jpg|ttf)$/.test(pedido)) return '@m:asset';
+  // Assets (`.wav`, imagens): o bundler resolve cada ARQUIVO para um id de
+  // módulo próprio. Devolver o mesmo id para todo `.wav` — como esta sonda
+  // fazia — apaga a única coisa que a asserção de R-d precisa saber: QUAL
+  // arquivo foi pedido. Aí `resolverFonteAudio('bipe')` e
+  // `resolverFonteAudio('suave')` viram o mesmo valor, e tocar sempre 'bipe'
+  // fica verde em "tocou o som ESCOLHIDO". O id carrega o caminho pedido e o
+  // módulo devolve esse caminho (`__asset`), para a asserção comparar NOME.
+  const ehAsset = /\.(wav|mp3|m4a|ogg|png|jpg|ttf)$/.exec(pedido);
+  if (ehAsset) {
+    const id = `@m:asset:${pedido}`;
+    if (!require.cache[id]) {
+      require.cache[id] = {
+        id, filename: id, loaded: true,
+        exports: { __asset: pedido, __esModule: true },
+      };
+    }
+    return id;
+  }
   return original.call(this, pedido, ...resto);
 };
 
@@ -189,7 +294,6 @@ require.cache['@m:datepicker'] = { id: '@m:datepicker', filename: '@m:datepicker
   default: 'DateTimePicker', DateTimePickerAndroid: { open() {}, dismiss() {} }, __esModule: true } };
 require.cache['@m:docpicker'] = { id: '@m:docpicker', filename: '@m:docpicker', loaded: true, exports: {
   getDocumentAsync: async () => ({ canceled: true }), __esModule: true } };
-require.cache['@m:asset'] = { id: '@m:asset', filename: '@m:asset', loaded: true, exports: { default: 1, __esModule: true } };
 require.cache['@m:icons'] = { id: '@m:icons', filename: '@m:icons', loaded: true, exports: {
   Ionicons: 'Ionicons', default: { Ionicons: 'Ionicons' }, glyphMap: {}, __esModule: true } };
 
@@ -340,10 +444,30 @@ function resetar() {
         comLoop.length > 0,
         `comLoop=${comLoop.length}`,
       );
+
+      // A comparação é por NOME do arquivo, não por identidade do objeto:
+      // com o mock antigo (todo `.wav` → mesmo módulo) as duas fontes eram o
+      // MESMO valor e esta asserção não distinguia 'bipe' de 'suave'.
+      const sonsMod = require(path.join(alvo, 'servicos/sons.js'));
+      const esperadoSuave = sonsMod.ARQUIVO_DOS_SONS.suave;
+      const nomeDaFonte = (fonte) => {
+        if (typeof fonte === 'string') return path.basename(fonte);
+        if (fonte && typeof fonte.__asset === 'string') return path.basename(fonte.__asset);
+        if (fonte && typeof fonte.uri === 'string') return path.basename(fonte.uri);
+        return null;
+      };
+      const nomesTocando = comLoop.map((p) => nomeDaFonte(p.fonte));
       checar(
-        'R-d  o som do disparo é o áudio ESCOLHIDO (suave), não o padrão',
-        comLoop.length > 0 && comLoop.every((p) => p.fonte === require(path.join(alvo, 'servicos/sons.js')).resolverFonteAudio('suave')),
-        'comparado com resolverFonteAudio("suave")',
+        'R-d  o som do disparo é o áudio ESCOLHIDO (suave), e a sonda sabe distinguir',
+        comLoop.length > 0 &&
+          nomesTocando.every((n) => n === esperadoSuave) &&
+          // o controle embutido: se o mock voltasse a mapear todo .wav ao mesmo
+          // valor, os dois nomes seriam iguais e esta linha denuncia o buraco.
+          nomeDaFonte(sonsMod.resolverFonteAudio('bipe')) !==
+            nomeDaFonte(sonsMod.resolverFonteAudio('suave')),
+        `no_disparo=${JSON.stringify(nomesTocando)} esperado='${esperadoSuave}' ` +
+          `bipe='${nomeDaFonte(sonsMod.resolverFonteAudio('bipe'))}' ` +
+          `suave='${nomeDaFonte(sonsMod.resolverFonteAudio('suave'))}'`,
       );
 
       // ===== o som para ao DESLIGAR (o desfecho que importa) ============
@@ -381,14 +505,104 @@ function resetar() {
         );
         checar(
           'R-d  o player liberado foi removido (sem vazar recurso)',
-          playersCriados.every((p) => p.removido !== false),
-          `removidos=${playersCriados.filter((p) => p.removido).length}/${playersCriados.length}`,
+          // `=== true`, não `!== false`: com `remove()` nunca chamado o campo é
+          // `undefined`, e `undefined !== false` é verdadeiro — a asserção
+          // antiga passava exatamente no caso que ela diz cobrir.
+          playersCriados.length > 0 && playersCriados.every((p) => p.removido === true),
+          `removidos=${playersCriados.filter((p) => p.removido === true).length}/${playersCriados.length} ` +
+            `estados=[${playersCriados.map((p) => String(p.removido)).join(',')}]`,
         );
       }
 
       await TestRenderer.act(async () => {
         arvore.unmount();
       });
+    }
+  }
+
+  // ===== as duas cópias do dono do som não podem divergir =================
+  //
+  // O build de lógica (`servicos/alarmeSonoro.js`) e o do App
+  // (`app/src/servicos/alarmeSonoro.js`) são o MESMO fonte compilado duas
+  // vezes. Se divergirem, mutar a cópia que a sonda não lê dá verde com o
+  // defeito no aparelho — foi a armadilha nº 3 do card. Não é verificação de
+  // requisito: é verificação de que a sonda pode ser usada como controle.
+  if (appBuild) {
+    const copiaLogica = path.join(alvo, 'servicos', 'alarmeSonoro.js');
+    const copiaApp = path.join(appBuild, 'src', 'servicos', 'alarmeSonoro.js');
+    if (fs.existsSync(copiaLogica) && fs.existsSync(copiaApp)) {
+      checar(
+        '  (controle) as duas cópias compiladas de alarmeSonoro são o mesmo arquivo',
+        fs.readFileSync(copiaLogica, 'utf8') === fs.readFileSync(copiaApp, 'utf8'),
+        'mutação numa cópia só deixaria a outra mascarando o defeito',
+      );
+    }
+  }
+
+  // ===== CONTROLE NEGATIVO: a sonda fica VERMELHA quando o defeito existe =
+  //
+  // As duas asserções acima passaram a exigir o positivo, mas isso só vale algo
+  // se um defeito real as derruba. Cada controle roda ESTA sonda numa cópia do
+  // build com um defeito injetado (ver o topo do arquivo) e exige:
+  //   - saída diferente de zero, e
+  //   - uma linha FALHA na asserção CERTA (não qualquer outra).
+  //
+  // Rodar dentro do modo de mutação recursaria; por isso o portão. Sem o build
+  // do App os dois controles não têm o que mutar (R-d é a única fonte dos dois
+  // defeitos) — sai PULADO, não verde silencioso.
+  //
+  // E se a árvore JÁ está vermelha, controle negativo não prova nada: a mutação
+  // injetada se mistura ao defeito real e a leitura "esta linha casou" perde o
+  // sentido. Pula em vez de somar ruído — a suíte já falhou de qualquer forma.
+  if (!MUTACAO && !appBuild) {
+    console.log('\n# CONTROLE NEGATIVO — PULADO: os dois defeitos vivem em R-d, que exige <build-app>');
+  } else if (!MUTACAO && falhas > 0) {
+    console.log(`\n# CONTROLE NEGATIVO — PULADO: ${falhas} falha(s) ANTES dos controles;` +
+      ' árvore suja não permite atribuir a mutação à asserção');
+  } else if (!MUTACAO) {
+    console.log('\n# CONTROLE NEGATIVO — a sonda morde quando o defeito está lá');
+    const controles = [
+      {
+        mutacao: 'som-fixo',
+        o_que: "disparo ignora alarme.audio e toca 'bipe' sempre",
+        linha: 'o som do disparo é o áudio ESCOLHIDO',
+        tudo: true,
+      },
+      {
+        mutacao: 'sem-remove',
+        o_que: 'o dono do som nunca chama player.remove()',
+        linha: 'o player liberado foi removido',
+        tudo: false,
+      },
+    ];
+    for (const controle of controles) {
+      const r = spawnSync(
+        process.execPath,
+        [__filename, process.argv[2], process.argv[3] || ''],
+        {
+          encoding: 'utf8',
+          // Se o filho travar, a suíte inteira travaria junto: um controle que
+          // depende de rede/render não pode virar o defeito da sonda.
+          timeout: 180000,
+          env: { ...process.env, DESPRETA_SONDA_MUTACAO: controle.mutacao },
+        },
+      );
+      const saida = `${r.stdout || ''}${r.stderr || ''}`;
+      const vermelhas = saida
+        .split('\n')
+        .filter((l) => l.startsWith('FALHA'));
+      const casou = vermelhas.filter((l) => l.includes(controle.linha));
+      // `tudo` = o defeito tem de derrubar exatamente a asserção do requisito
+      // e só ela. Um controle que derruba meia dúzia de linhas não prova que
+      // aquela linha mede o defeito — prova que o build quebrou.
+      const soEla = !controle.tudo || vermelhas.length === casou.length;
+      checar(
+        `CONTROLE NEGATIVO: ${controle.o_que} → FALHA em "${controle.linha}"`,
+        r.status !== 0 && casou.length >= 1 && soEla,
+        `saída=${r.status}${r.error ? ' erro=' + r.error.code : ''} ` +
+          `falhas=${vermelhas.length} casando=${casou.length}` +
+          (casou.length ? '' : ` — vermelhas: ${JSON.stringify(vermelhas.slice(0, 3))}`),
+      );
     }
   }
 
